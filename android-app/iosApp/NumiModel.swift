@@ -199,7 +199,7 @@ import SwiftUI
                 if ProcessInfo.processInfo.arguments.contains("-numi-notifications-fixture") { _ = try await api.restore() }
                 library = try Self.fixtureLibrary()
                 if ProcessInfo.processInfo.arguments.contains("-numi-golos-preview") {
-                    library.items["demo-1"]?.typeName = "25 рублей. Первая Камчатская экспедиция. Памятная монета Банка России"
+                    library.items["demo-1"]?.typeName = "25 рублей. Вторая Камчатская экспедиция. Памятная монета Банка России"
                     library.items["demo-1"]?.valuationAvailability = ValuationAvailability(
                         contract: "numi-collection-valuation-v1", itemVersion: 1, state: "market",
                         reason: nil, canRecalculate: true, currency: "RUB", amountMinor: 1_234_567_890_125,

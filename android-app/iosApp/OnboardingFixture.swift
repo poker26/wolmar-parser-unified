@@ -46,7 +46,7 @@ final class OnboardingFixtureProtocol: URLProtocol {
             body = ["countries": [["value": "russia", "name": "Россия", "count": 1, "aliases": ["Russia"]]]]
         } else if path == "/api/v1/catalog/search" {
             let name = ProcessInfo.processInfo.arguments.contains("-numi-golos-preview")
-                ? "25 рублей. Первая Камчатская экспедиция. Памятная монета Банка России"
+                ? "25 рублей. Вторая Камчатская экспедиция. Памятная монета Банка России"
                 : "25 рублей. Камчатская экспедиция"
             body = ["total": 1, "items": [["id": 42, "name_full": name, "year": 2004, "country": "Россия", "metal": "silver", "mintage": 1000]]]
         } else if path == "/api/v1/catalog/types/42" {
