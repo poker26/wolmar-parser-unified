@@ -14,7 +14,7 @@ struct NumiSectionButton: View {
         Button(action: action) {
             VStack(spacing: 4) {
                 Image(systemName: icon).font(.system(size: 21, weight: .medium))
-                Text(title).font(Golos.label(11, relativeTo: .caption2)).lineLimit(1).minimumScaleFactor(0.8)
+                Text(title).font(Golos.regular(11, relativeTo: .caption2)).lineLimit(1).minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, minHeight: 44)
             .contentShape(Rectangle())
@@ -27,8 +27,16 @@ struct NumiSectionButton: View {
 struct NumiBottomBar: View {
     @Binding var section: NumiSection
     let add: () -> Void
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Environment(\.sizeCategory) private var sizeCategory
+
+    private var needsLabelSpace: Bool {
+        widthClass == .compact && (sizeCategory == .extraExtraLarge ||
+            sizeCategory == .extraExtraExtraLarge || sizeCategory.isAccessibilityCategory)
+    }
+
     var body: some View {
-        HStack(alignment: .bottom, spacing: 2) {
+        HStack(alignment: .bottom, spacing: needsLabelSpace ? 4 : 2) {
             NumiSectionButton(section: .collection, current: section, title: "Монеты", icon: "square.grid.2x2") { section = .collection }
             NumiSectionButton(section: .catalog, current: section, title: "Каталог", icon: "book.closed") { section = .catalog }
             Button(action: add) {
@@ -37,7 +45,7 @@ struct NumiBottomBar: View {
                     .foregroundColor(Cabinet.background).clipShape(Circle())
                     .shadow(color: Color.black.opacity(0.35), radius: 10, y: 4)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: needsLabelSpace ? 58 : .infinity)
             .offset(y: -7)
             .accessibilityLabel("Добавить монету")
             .accessibilityIdentifier("album.add")
