@@ -37,7 +37,8 @@ final class OnboardingFixtureProtocol: URLProtocol {
             }
         } else if path == "/api/v1/notifications/events/fixture-event" {
             body = ["event": ["id": "fixture-event", "kind": "new_offer"], "destination": ["path": "/lots/17"],
-                "lot": ["id": 17, "label": "Предложение из наблюдения", "priceMinor": 12345, "currency": "RUB", "photos": []]]
+                "lot": ["id": 17, "label": "Предложение из наблюдения", "priceMinor": 12345, "currency": "RUB",
+                    "sourceUrl": "https://meshok.net/item/369092357", "sourceName": "Мешок", "photos": []]]
         } else if path == "/api/v1/collection/identify" && ProcessInfo.processInfo.arguments.contains("-numi-session-expiry") && !Self.sessionExpiryIssued {
             Self.sessionExpiryIssued = true
             status = 401; body = ["error": ["code": "authentication_required", "message": "Authentication required"]]

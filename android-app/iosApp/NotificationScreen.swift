@@ -63,10 +63,16 @@ struct NotificationScreen: View {
                     Text(notificationPrice(minor, currency: lot.currency)).font(.title)
                 }
                 if let source = lot.sourceName { Text(source).foregroundColor(Cabinet.muted) }
-                if let url = safeNotificationURL(lot.sourceUrl) { Link("Открыть предложение", destination: url).buttonStyle(.borderedProminent) }
             }
-            if let destination = siteDestination(response.destination.path) {
+            if let url = safeNotificationURL(response.lot?.sourceUrl) {
+                let host = url.host?.lowercased() ?? ""
+                let meshok = host == "meshok.net" || host.hasSuffix(".meshok.net")
+                Link(meshok ? "Открыть на Мешке" : "Открыть предложение", destination: url)
+                    .buttonStyle(.borderedProminent)
+                    .accessibilityIdentifier("notification.openOffer")
+            } else if let destination = siteDestination(response.destination.path) {
                 Link(response.destination.path == "/watch" ? "Открыть наблюдения на сайте" : "Открыть на сайте", destination: destination)
+                    .accessibilityIdentifier("notification.openSite")
             }
         }
     }
