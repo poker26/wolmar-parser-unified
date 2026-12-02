@@ -266,7 +266,10 @@ final class NumiUITests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["overview.history.chart"].exists)
         XCTAssertTrue(app.staticTexts["overview.history.change"].label.contains("25%"))
         let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = "Collection daily value history"; attachment.lifetime = .keepAlways; add(attachment)
-        app.buttons["tab.collection"].tap(); XCTAssertTrue(app.buttons["album.filters"].waitForExistence(timeout: 5))
+        let tab = app.buttons["tab.collection"]
+        XCTAssertTrue(waitUntilHittable(tab), app.debugDescription)
+        tab.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertTrue(app.buttons["album.filters"].waitForExistence(timeout: 5), app.debugDescription)
     }
     func testOverviewKeepsPreviousEstimateBeforeFirstRecalculation() {
         let app = XCUIApplication(); app.launchArguments = ["-numi-ui-fixture", "-numi-overview-before-recalculation"]; app.launch()

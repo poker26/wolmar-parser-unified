@@ -20,6 +20,7 @@ struct NumiSectionButton: View {
             .contentShape(Rectangle())
             .foregroundColor(current == section ? Cabinet.copper : Cabinet.muted)
         }
+        .buttonStyle(.plain)
         .accessibilityIdentifier("tab.\(section.rawValue)")
     }
 }
