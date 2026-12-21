@@ -404,8 +404,29 @@ actor NumiAPI {
         guard let url = URL(string: intent.upload.url), url.scheme == "https", intent.upload.method.uppercased() == "PUT" else { throw NumiError.invalidResponse }
         var upload = URLRequest(url: url); upload.httpMethod = "PUT"; upload.httpBody = data
         for (key, value) in intent.upload.headers { upload.setValue(value, forHTTPHeaderField: key) }
-        let (_, raw) = try await session.data(for: upload)
-        guard let response = raw as? HTTPURLResponse, (200..<300).contains(response.statusCode) else { throw NumiError.unavailable }
+        let uploadAttempt: Int?
+        if let operation, let diagnosticDisk {
+            uploadAttempt = await diagnosticDisk.nextHTTPAttempt(operation: operation, key: "PUT/photo/" + side)
+            await diagnosticDisk.diagnostic(operation, "http_started", stage: "photo_upload", itemId: itemID,
+                retryCount: uploadAttempt, details: ["side": .text(side), "uploadId": .text(intent.photo.id), "method": .text("PUT")])
+        } else { uploadAttempt = nil }
+        let raw: URLResponse
+        do {
+            let (_, response) = try await session.data(for: upload)
+            raw = response
+        } catch {
+            if let operation { await diagnosticDisk?.diagnostic(operation, "http_failed", stage: "photo_upload", itemId: itemID,
+                retryCount: uploadAttempt, error: error, details: ["side": .text(side), "uploadId": .text(intent.photo.id)]) }
+            throw error
+        }
+        let status = (raw as? HTTPURLResponse)?.statusCode
+        if let operation {
+            await diagnosticDisk?.diagnostic(operation, "http_finished", stage: "photo_upload",
+                receipt: DiagnosticReceipt(requestId: nil, saveAttemptId: nil, httpStatus: status), itemId: itemID,
+                retryCount: uploadAttempt, code: status.flatMap { (200..<300).contains($0) ? nil : "http_\($0)" },
+                details: ["side": .text(side), "uploadId": .text(intent.photo.id), "method": .text("PUT")])
+        }
+        guard let status, (200..<300).contains(status) else { throw NumiError.unavailable }
         let completed: PhotoResponse = try await request("api/v1/collection/items/\(escaped(itemID))/photos/complete",
             method: "POST", body: JSONEncoder().encode(PhotoCompleteInput(photoId: intent.photo.id)))
         if let operation {
@@ -501,7 +522,11 @@ actor NumiAPI {
         if let operation, operation.account != user?.id { throw CancellationError() }
         let template = String(path.split(separator: "?", maxSplits: 1)[0])
             .replacingOccurrences(of: "[0-9a-fA-F-]{36}|(?<=/)[0-9]+(?=/|$)", with: "{id}", options: .regularExpression)
-        let attempt = operation?.attempt(method + template)
+        let attempt: Int?
+        if let operation, let diagnosticDisk {
+            attempt = await diagnosticDisk.nextHTTPAttempt(operation: operation, key: method + template)
+            guard revision == generation, user?.id == operation.account else { throw CancellationError() }
+        } else { attempt = operation?.attempt(method + template) }
         let start = ProcessInfo.processInfo.systemUptime
         let data: Data; let raw: URLResponse
         var outgoing = makeRequest(path, method: method, body: body)
@@ -537,10 +562,15 @@ actor NumiAPI {
             let payload = !(200..<300).contains(response.statusCode) || path.hasPrefix("api/v1/collection/identify") || path.hasSuffix("/result")
                 ? (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) : nil
             let code = (payload?["error"] as? [String: Any])?["code"] as? String
+            var details: [String: DiagnosticValue] = ["method": .text(method), "path": .text(template),
+                "elapsedMs": .integer(Int64((ProcessInfo.processInfo.systemUptime - start) * 1000))]
+            if let echoed = diagnosticUUID(response.value(forHTTPHeaderField: "X-Numi-Operation-ID")) {
+                details["serverOperationId"] = .text(echoed)
+            }
             await diagnosticDisk?.diagnostic(operation, "http_finished", stage: "http",
-                receipt: receipt, mutationId: extraHeaders["Idempotency-Key"], retryCount: attempt, code: code,
-                details: ["method": .text(method), "path": .text(template),
-                          "elapsedMs": .integer(Int64((ProcessInfo.processInfo.systemUptime - start) * 1000))])
+                receipt: receipt, mutationId: extraHeaders["Idempotency-Key"], retryCount: attempt,
+                code: code ?? ((200..<300).contains(response.statusCode) ? nil : "http_\(response.statusCode)"),
+                details: details)
             if let payload, let recognition = payload["recognitionError"] as? [String: Any] {
                 await diagnosticDisk?.diagnostic(operation, "recognition_failed", stage: "recognition", receipt: receipt,
                     sessionId: payload["identificationSessionId"] as? String, decisionId: payload["decisionId"] as? String,

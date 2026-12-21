@@ -786,6 +786,7 @@ import SwiftUI
         // Mutate before awaiting the disk actor so concurrent acknowledgements cannot be overwritten.
         let operation = DiagnosticOperation(account: account, id: pending.id, localId: pending.id)
         if telemetryEnabled { await disk.diagnostic(operation, "operation_started", stage: "add_coin") }
+        guard current(account, token) else { throw CancellationError() }
         pendingCoins.append(pending)
         do { try await disk.savePending(pendingCoins, account: account) }
         catch {
@@ -863,6 +864,16 @@ import SwiftUI
         return current(account, token) ? updated : nil
     }
     private struct DiagnosticLocalCommitFailure: Error { let cause: Error }
+    private func commitSideEffect(_ operation: DiagnosticOperation, remote: Coin, stage: String,
+                                  write: () async throws -> Void) async throws {
+        do { try await write() }
+        catch is CancellationError { throw CancellationError() }
+        catch {
+            await disk.diagnostic(operation, "local_commit_failed", stage: stage, receipt: operation.lastSave(),
+                itemId: remote.id, error: error, details: ["mappingStored": .flag(true)])
+            throw DiagnosticLocalCommitFailure(cause: error)
+        }
+    }
     private func sendPending(account: String, token: Int) async throws {
         var failed = Set<String>()
         var firstFailure: Error?
@@ -890,6 +901,7 @@ import SwiftUI
     private func sendPendingCoin(_ first: PendingCoin, account: String, token: Int, operation: DiagnosticOperation) async throws {
         await disk.diagnostic(operation, "operation_started", stage: "save",
             details: ["pendingPhotos": .integer(Int64(first.photoKeys.count)), "reason": .text("pending_create")])
+        guard continueSync(account, token) else { return }
         progress = "Отправка монеты…"
         let remote: Coin
         let savedPhotos: [CoinPhoto]?
@@ -915,7 +927,9 @@ import SwiftUI
         await disk.diagnostic(operation, "local_commit_succeeded", stage: "save", receipt: operation.lastSave(),
             itemId: remote.id, details: ["version": .integer(remote.version)])
         if let hint = first.recognitionHint {
-            try await disk.saveRecognitionHint(hint, account: account, coinID: remote.id)
+            try await commitSideEffect(operation, remote: remote, stage: "recognition_hint") {
+                try await disk.saveRecognitionHint(hint, account: account, coinID: remote.id)
+            }
         }
         if let createdAt = first.coin.createdAt {
             try? await disk.queueObservation(.added(item: remote.id, occurredAt: createdAt), account: account)
@@ -943,7 +957,12 @@ import SwiftUI
             let existing = try await api.photos(itemID: remote.id)
             for (index, key) in first.photoKeys.enumerated() {
                 guard continueSync(account, token) else { return }
-                guard let data = await disk.image(account: account, key: key) else { throw NumiError.storage }
+                guard let data = await disk.image(account: account, key: key) else {
+                    await disk.diagnostic(operation, "local_commit_failed", stage: "photo", receipt: operation.lastSave(),
+                        itemId: remote.id, error: NumiError.storage,
+                        details: ["fileExists": .flag(false), "side": .text(index == 0 ? "obverse" : "reverse"), "mappingStored": .flag(true)])
+                    throw DiagnosticLocalCommitFailure(cause: NumiError.storage)
+                }
                 guard continueSync(account, token) else { return }
                 if let ready = recoveredUpload(existing, itemID: remote.id, data: data, index: index) {
                     uploaded.append(ready)
@@ -956,10 +975,12 @@ import SwiftUI
         guard first.photoKeys.isEmpty || photos.count == first.photoKeys.count else { throw NumiError.invalidResponse }
         guard current(account, token) else { return }
         for photo in photos where photo.sortOrder < first.photoKeys.count && photo.sortOrder >= 0 {
-            try await disk.copyImage(account: account, from: first.photoKeys[photo.sortOrder], to: photo.cacheKey)
-            let originalKey = "original:" + first.photoKeys[photo.sortOrder]
-            if await disk.hasImage(account: account, key: originalKey) {
-                try await disk.copyImage(account: account, from: originalKey, to: "original:" + photo.cacheKey)
+            try await commitSideEffect(operation, remote: remote, stage: "photo") {
+                try await disk.copyImage(account: account, from: first.photoKeys[photo.sortOrder], to: photo.cacheKey)
+                let originalKey = "original:" + first.photoKeys[photo.sortOrder]
+                if await disk.hasImage(account: account, key: originalKey) {
+                    try await disk.copyImage(account: account, from: originalKey, to: "original:" + photo.cacheKey)
+                }
             }
         }
         guard current(account, token) else { return }
@@ -978,7 +999,9 @@ import SwiftUI
         }
         localToRemote[first.id] = remote.id
         // A completed transfer must never leave a draft that can recreate this coin.
-        try await disk.clearAddDraft(account: account, matching: first.id)
+        try await commitSideEffect(operation, remote: remote, stage: "draft_acknowledgement") {
+            try await disk.clearAddDraft(account: account, matching: first.id)
+        }
         // The remote item is durable before removing its pending record.
         let savedPending = pendingCoins.first { $0.id == first.id }
         pendingCoins.removeAll { $0.id == first.id }

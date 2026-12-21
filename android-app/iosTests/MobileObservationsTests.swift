@@ -80,4 +80,26 @@ final class MobileObservationsTests: XCTestCase {
         queue.acknowledge([event.id])
         XCTAssertEqual(try queue.batch(account: "a", maximum: 1).diagnostics?.first?.id, batch.diagnostics?.first?.id)
     }
+    func testAccumulatedQueueAndAttemptCounterSurviveRestart() throws {
+        var queue = MobileObservationQueue()
+        let operation = UUID().uuidString
+        XCTAssertEqual(queue.nextHTTPAttempt(operationID: operation, requestKey: "POST/items"), 0)
+        for _ in 0..<510 {
+            let localID = UUID().uuidString
+            queue.addDiagnostic(MobileDiagnostic(operationId: localID, name: "queue_state_changed", stage: "sync",
+                level: "info", localId: localID))
+        }
+        queue = try JSONDecoder().decode(MobileObservationQueue.self, from: JSONEncoder().encode(queue))
+        XCTAssertEqual(queue.nextHTTPAttempt(operationID: operation, requestKey: "POST/items"), 1)
+        var confirmed = Set<String>()
+        while !(queue.diagnostics ?? []).isEmpty {
+            let batch = try queue.batch(account: "a", maximum: 100)
+            let ids = (batch.diagnostics ?? []).map(\.id)
+            XCTAssertFalse(ids.isEmpty)
+            XCTAssertLessThanOrEqual(ids.count, 100)
+            for id in ids { XCTAssertTrue(confirmed.insert(id).inserted) }
+            XCTAssertEqual(queue.acknowledge(MobileObservationAck(acceptedIds: [], acceptedDiagnosticIds: ids), batch: batch), ids.count)
+        }
+        XCTAssertEqual(confirmed.count, 510)
+    }
 }

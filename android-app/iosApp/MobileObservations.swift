@@ -52,7 +52,7 @@ func diagnosticUUID(_ value: String?) -> String? {
 struct DiagnosticReceipt {
     let requestId: String?
     let saveAttemptId: String?
-    let httpStatus: Int
+    let httpStatus: Int?
 }
 final class DiagnosticOperation: @unchecked Sendable {
     @TaskLocal static var current: DiagnosticOperation? = nil
@@ -128,6 +128,14 @@ struct MobileObservationQueue: Codable {
     var diagnostics: [MobileDiagnostic]? = nil
     var rejected: [RejectedDiagnostic]? = nil
     var sequences: [String: Int64]? = nil
+    var httpAttempts: [String: Int]? = nil
+    mutating func nextHTTPAttempt(operationID: String, requestKey: String) -> Int {
+        let key = operationID + ":" + requestKey
+        let next = (httpAttempts?[key] ?? -1) + 1
+        if httpAttempts == nil { httpAttempts = [:] }
+        httpAttempts?[key] = next
+        return next
+    }
     mutating func addDiagnostic(_ event: MobileDiagnostic) {
         guard diagnostics?.contains(where: { $0.id == event.id }) != true else { return }
         var ordered = event
@@ -160,7 +168,9 @@ struct MobileObservationQueue: Codable {
             else { event = nil }
             guard let event, !removals.contains(event.id.lowercased()) else { continue }
             if rejected == nil { rejected = [] }
-            rejected?.append(RejectedDiagnostic(event: event, code: rejection.code))
+            if rejected?.contains(where: { $0.event.id == event.id }) != true {
+                rejected?.append(RejectedDiagnostic(event: event, code: rejection.code))
+            }
             removals.insert(event.id.lowercased())
         }
         diagnostics?.removeAll { removals.contains($0.id.lowercased()) }

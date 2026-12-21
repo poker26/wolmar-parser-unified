@@ -43,6 +43,15 @@ actor LibraryDisk {
         try saveObservations(queue, account: batch.accountId)
         return count
     }
+    func nextHTTPAttempt(operation: DiagnosticOperation, key: String) -> Int {
+        guard diagnosticUUID(operation.account) != nil, diagnosticUUID(operation.id) != nil else { return operation.attempt(key) }
+        do {
+            var queue = try observationQueue(account: operation.account)
+            let next = queue.nextHTTPAttempt(operationID: operation.id, requestKey: key)
+            try saveObservations(queue, account: operation.account)
+            return next
+        } catch { return operation.attempt(key) }
+    }
     func diagnostic(_ operation: DiagnosticOperation, _ name: String, stage: String,
                     receipt: DiagnosticReceipt? = nil, itemId: String? = nil,
                     sessionId: String? = nil, decisionId: String? = nil, mutationId: String? = nil,
@@ -90,7 +99,7 @@ actor LibraryDisk {
         if let localID {
             diagnostic(DiagnosticOperation(account: account, id: localID, localId: localID),
                 "recognition_timing", stage: "recognition",
-                receipt: timing.statusCode.map { DiagnosticReceipt(requestId: timing.requestID, saveAttemptId: nil, httpStatus: $0) },
+                receipt: DiagnosticReceipt(requestId: timing.requestID, saveAttemptId: nil, httpStatus: timing.statusCode),
                 details: ["totalMs": .integer(Int64(timing.totalMs)), "preparationMs": .integer(Int64(timing.preparationMs))])
         }
         let target = folder(account: account)
@@ -102,7 +111,7 @@ actor LibraryDisk {
         guard ["coin_local_retained", "coin_addition_finished", "staged_photos_acknowledged"].contains(stage),
               localID.range(of: pattern, options: .regularExpression) != nil else { return }
         diagnostic(DiagnosticOperation(account: account, id: localID, localId: localID), stage,
-            stage: "addition", sessionId: sessionID)
+            stage: "addition", receipt: DiagnosticReceipt(requestId: requestID, saveAttemptId: nil, httpStatus: nil), sessionId: sessionID)
         var event: [String: Any] = ["stage": stage, "localID": localID,
             "occurredAt": ISO8601DateFormatter().string(from: Date())]
         if let sessionID, sessionID.range(of: pattern, options: .regularExpression) != nil { event["identificationSessionId"] = sessionID }
