@@ -50,6 +50,9 @@ import SwiftUI
     private var valuationRecoveryTask: Task<Void, Never>?
     private var recoveringValuations = false
     @Published private(set) var calculatingCoinIDs: Set<String> = []
+    @Published private(set) var collectionValuationRevision = 0
+    private var valuationRequests: [String: String] = [:]
+    private var revaluationRequests: [String: String] = [:]
     @Published private(set) var valuationErrors: [String: String] = [:]
 
     init(api: NumiAPI = NumiAPI(), disk: LibraryDisk = LibraryDisk(), telemetryEnabled: Bool = true, mediaTestSession: URLSession? = nil) {
@@ -146,6 +149,8 @@ import SwiftUI
         guard telemetryEnabled else { return }
         do {
             try await disk.queueObservation(.active(account: account), account: account)
+            await disk.diagnostic(DiagnosticOperation(account: account), "queue_state_changed", stage: "startup",
+                details: ["pendingCount": .integer(Int64(pendingCoins.count)), "reason": .text("observed")])
             await flushObservations()
         } catch { /* Analytics availability must not block the collection. */ }
     }
@@ -156,13 +161,22 @@ import SwiftUI
         observationFlushAccount = account
         defer { if observationFlushAccount == account { observationFlushAccount = nil } }
         do {
+            var maximum = 100
             while current(account, token) && !transferDeferred {
-                let events = Array(try await disk.pendingObservations(account: account).prefix(100))
-                guard !transferDeferred else { return }
-                if events.isEmpty { return }
-                let response = try await api.mobileObservations(MobileObservationBatch(accountId: account, events: events))
-                try await disk.acknowledgeObservations(response.acceptedIds, account: account)
-                if response.acceptedIds.isEmpty { return }
+                let batch = try await disk.observationBatch(account: account, maximum: maximum)
+                guard current(account, token), !transferDeferred else { return }
+                if batch.events.isEmpty && (batch.diagnostics ?? []).isEmpty { return }
+                let response: MobileObservationAck
+                do { response = try await api.mobileObservations(batch) }
+                catch let failure as ObservationHTTPFailure where [400, 413].contains(failure.status) {
+                    if maximum > 1 { maximum = max(1, maximum / 2); continue }
+                    guard batch.events.isEmpty, let event = batch.diagnostics?.first else { return }
+                    response = MobileObservationAck(acceptedIds: [], rejectedDiagnostics: [
+                        DiagnosticRejection(id: event.id, code: "http_\(failure.status)", retryable: false)])
+                }
+                let changed = try await disk.acknowledgeBatch(response, batch: batch)
+                if changed == 0 { return }
+                maximum = 100
             }
         } catch { /* Retry the durable queue on foreground and synchronization. */ }
     }
@@ -173,6 +187,7 @@ import SwiftUI
     func bootstrap() async {
         guard !bootstrapped else { return }
         bootstrapped = true
+        if telemetryEnabled { await api.setDiagnosticDisk(disk) }
         await api.setAuthenticationRequiredHandler { [weak self] account in
             Task { @MainActor [weak self] in
                 guard let self, self.user?.id == account,
@@ -200,6 +215,8 @@ import SwiftUI
                 library = try Self.fixtureLibrary()
                 if ProcessInfo.processInfo.arguments.contains("-numi-golos-preview") {
                     library.items["demo-1"]?.typeName = "25 рублей. Вторая Камчатская экспедиция. Памятная монета Банка России"
+                    library.items["demo-1"]?.valuation = CoinValuation(id: "preview", currency: "RUB",
+                        status: "ready", amountMinor: 1_234_567_890_125)
                     library.items["demo-1"]?.valuationAvailability = ValuationAvailability(
                         contract: "numi-collection-valuation-v1", itemVersion: 1, state: "market",
                         reason: nil, canRecalculate: true, currency: "RUB", amountMinor: 1_234_567_890_125,
@@ -227,6 +244,30 @@ import SwiftUI
                     library.items["demo-1"]?.userLabel = "5 милс, Мальта, 1972 год"
                     library.items["demo-1"]?.properties = CoinProperties(values: ["country": "Malta", "year": "1972", "metal": "copper"])
                     library.items["demo-1"]?.valuation = CoinValuation(id: "empty-attempt", status: "insufficient_data")
+                    library.markets["demo-1"] = MarketEvidence(activity: MarketActivity(), gradeBuckets: [], events: [])
+                }
+                if ProcessInfo.processInfo.arguments.contains("-numi-single-estimate") {
+                    let canRefresh = ProcessInfo.processInfo.arguments.contains("-numi-estimate-can-refresh")
+                    library.items["demo-1"]?.valuation = CoinValuation(id: "selected", currency: "RUB",
+                        status: "ready", calculatedAt: "2026-11-06", amountMinor: 600)
+                    library.items["demo-1"]?.forecast = CollectionForecast(
+                        contract: "numi-saved-collection-forecast-v1", status: "available", itemVersion: 1,
+                        currency: "RUB", medianMinor: 900, calculatedAt: "2026-11-06", valuationId: "unselected-estimate")
+                    library.items["demo-1"]?.forecastAvailability = ForecastAvailability(
+                        contract: "numi-collection-forecast-availability-v1", kind: "forecast",
+                        status: canRefresh ? "available" : "unavailable", canRecalculate: canRefresh)
+                    library.items["demo-1"]?.valuationAvailability = ValuationAvailability(
+                        contract: "numi-collection-valuation-v1", itemVersion: 1, state: "missing_inputs",
+                        reason: nil, canRecalculate: canRefresh, currency: nil, amountMinor: nil,
+                        snapshotId: nil, calculatedAt: nil)
+                    library.markets["demo-1"] = MarketEvidence(activity: MarketActivity(), gradeBuckets: [], events: [])
+                }
+                if ProcessInfo.processInfo.arguments.contains("-numi-valuation-starts-on-open") {
+                    library.items["demo-1"]?.valuation = nil
+                    library.items["demo-1"]?.valuationAvailability = ValuationAvailability(
+                        contract: "numi-collection-valuation-v1", itemVersion: 1, state: "temporarily_unavailable",
+                        reason: nil, canRecalculate: true, currency: nil, amountMinor: nil,
+                        snapshotId: nil, calculatedAt: nil)
                     library.markets["demo-1"] = MarketEvidence(activity: MarketActivity(), gradeBuckets: [], events: [])
                 }
                 collectionSummary = Self.fixtureCollectionSummary(
@@ -285,6 +326,10 @@ import SwiftUI
             if !sameAccount { deletingCoinIDs = []; deletedCoinIDs = []; localToRemote = [:] }
             syncing = false; progress = ""; loadingMarket = []; marketErrors = [:]
             user = authenticated
+            if telemetryEnabled, let previousAccount, previousAccount != authenticated.id {
+                await disk.diagnostic(DiagnosticOperation(account: authenticated.id), "operation_completed", stage: "account_transfer",
+                    details: ["fromAccountId": .text(previousAccount), "toAccountId": .text(authenticated.id)])
+            }
             collectionRevaluation = nil; revaluationBusy = false; revaluationError = nil
             collectionSummary = nil
             cachedCollectionPerformance = nil; visibleSaleComparison = nil
@@ -364,6 +409,12 @@ import SwiftUI
     private func current(_ account: String, _ token: Int) -> Bool { user?.id == account && revision == token }
     func sync(includePhotos: Bool = true) async {
         guard let account = user?.id, !fixture else { return }
+        await DiagnosticOperation.$current.withValue(DiagnosticOperation(account: account)) {
+            await syncInOperation(includePhotos: includePhotos, account: account)
+        }
+    }
+    private func syncInOperation(includePhotos: Bool, account: String) async {
+        guard user?.id == account else { return }
         if await api.requiresAuthentication(account: account) { needsLogin = true; syncRequested = false; return }
         guard !transferDeferred else { syncRequested = true; return }
         guard !syncing else { syncRequested = true; return }
@@ -374,6 +425,7 @@ import SwiftUI
             if current(account, token) {
                 syncing = false; progress = ""
                 requestValuationRecovery()
+                Task { await flushObservations() }
                 if syncRequested && !transferDeferred {
                     syncRequested = false
                     Task { guard current(account, token) else { return }; await sync() }
@@ -464,7 +516,7 @@ import SwiftUI
             (directory != nil && $0.materialNormalization?.directorySha256 != directory) ||
             (pin != nil && $0.denominationNormalization?.denominationPin != pin)
         }.map(\.id))
-        var missingValuations = Set(library.items.values.filter { pin != nil && $0.currentValuationAvailability == nil }.map(\.id))
+        var missingValuations = Set(library.items.values.filter { $0.selectedValuationRead != true }.map(\.id))
         guard !missing.isEmpty || !missingValuations.isEmpty else { return }
         var cursor: String?
         var cursors = Set<String>()
@@ -477,10 +529,9 @@ import SwiftUI
             catch { return }
             guard current(account, token), pin == nil || page.denominationPin == pin,
                   directory == nil || (page.materialNormalizationStatus == "available" && page.directorySha256 == directory) else { return }
-            if cursor == nil && !page.items.contains(where: { $0.currentValuationAvailability != nil }) { missingValuations.removeAll() }
             updates += page.items.filter {
                 let projection = missing.remove($0.id) != nil
-                let valuation = $0.currentValuationAvailability != nil && missingValuations.remove($0.id) != nil
+                let valuation = missingValuations.remove($0.id) != nil
                 return projection || valuation
             }
             cursor = page.nextCursor
@@ -733,14 +784,19 @@ import SwiftUI
         enqueuing = true
         defer { enqueuing = false }
         // Mutate before awaiting the disk actor so concurrent acknowledgements cannot be overwritten.
+        let operation = DiagnosticOperation(account: account, id: pending.id, localId: pending.id)
+        if telemetryEnabled { await disk.diagnostic(operation, "operation_started", stage: "add_coin") }
         pendingCoins.append(pending)
         do { try await disk.savePending(pendingCoins, account: account) }
         catch {
             if current(account, token) { pendingCoins.removeAll { $0.id == pending.id } }
+            if telemetryEnabled { await disk.diagnostic(operation, "local_commit_failed", stage: "add_coin", error: error) }
             throw error
         }
         guard current(account, token) else { throw CancellationError() }
         mediaRevision += 1
+        if telemetryEnabled { await disk.diagnostic(operation, "local_commit_succeeded", stage: "add_coin",
+            details: ["pendingPhotos": .integer(Int64(pending.photoKeys.count))]) }
         Task { await sync() }
     }
     /// Apply recognition only to the same, still unedited local capture.
@@ -806,95 +862,141 @@ import SwiftUI
         }
         return current(account, token) ? updated : nil
     }
+    private struct DiagnosticLocalCommitFailure: Error { let cause: Error }
     private func sendPending(account: String, token: Int) async throws {
-        while let first = pendingCoins.first(where: { !deletingCoinIDs.contains($0.id) }) {
+        var failed = Set<String>()
+        var firstFailure: Error?
+        let sync = DiagnosticOperation.current ?? DiagnosticOperation(account: account)
+        await disk.diagnostic(sync, "queue_state_changed", stage: "sync",
+            details: ["pendingCount": .integer(Int64(pendingCoins.count)), "reason": .text("observed")])
+        while let first = pendingCoins.first(where: { !deletingCoinIDs.contains($0.id) && !failed.contains($0.id) }) {
             guard continueSync(account, token) else { return }
-            progress = "Отправка монеты…"
-            let remote: Coin
-            let savedPhotos: [CoinPhoto]?
-            if let saved = first.remoteCoin { remote = saved; savedPhotos = first.remotePhotos }
-            else {
-                let saved = try await api.createWithPhotos(first)
-                remote = saved.item; savedPhotos = saved.photos
-            }
-            guard current(account, token) else { return }
-            guard let index = pendingCoins.firstIndex(where: { $0.id == first.id }) else { continue }
-            pendingCoins[index].remoteCoin = remote
-            pendingCoins[index].remotePhotos = savedPhotos
-            try await disk.savePending(pendingCoins, account: account)
-            if let hint = first.recognitionHint {
-                try await disk.saveRecognitionHint(hint, account: account, coinID: remote.id)
-            }
-            if let createdAt = first.coin.createdAt {
-                try? await disk.queueObservation(.added(item: remote.id, occurredAt: createdAt), account: account)
-            }
-            Task { await flushObservations() }
-            guard current(account, token) else { return }
-            let photos: [CoinPhoto]
-            guard continueSync(account, token) else { return }
-            if first.photoKeys.isEmpty { photos = [] }
-            else if first.sessionID != nil {
-                let transferred: [CoinPhoto]
-                if let savedPhotos { transferred = savedPhotos }
-                else { transferred = try await api.photos(itemID: remote.id) }
-                var matched = [CoinPhoto]()
-                for (position, key) in first.photoKeys.enumerated() {
-                    guard let ready = try await disk.recoverStagedPhoto(transferred, account: account,
-                        key: key, itemID: remote.id, index: position)
-                    else { throw NumiError.invalidResponse }
-                    matched.append(ready)
+            let operation = DiagnosticOperation(account: account, id: first.id, localId: first.id)
+            do {
+                try await DiagnosticOperation.$current.withValue(operation) {
+                    try await sendPendingCoin(first, account: account, token: token, operation: operation)
                 }
-                photos = matched
+            } catch let error as DiagnosticLocalCommitFailure {
+                failed.insert(first.id); firstFailure = error.cause
+            } catch is CancellationError {
+                await disk.diagnostic(operation, "operation_interrupted", stage: "save")
+                throw CancellationError()
             }
-            else {
-                var uploaded = [CoinPhoto]()
-                let existing = try await api.photos(itemID: remote.id)
-                for (index, key) in first.photoKeys.enumerated() {
-                    guard continueSync(account, token) else { return }
-                    guard let data = await disk.image(account: account, key: key) else { throw NumiError.storage }
-                    guard continueSync(account, token) else { return }
-                    if let ready = recoveredUpload(existing, itemID: remote.id, data: data, index: index) {
-                        uploaded.append(ready)
-                    } else {
-                        uploaded.append(try await api.uploadPhoto(itemID: remote.id, data: data, index: index))
-                    }
-                }
-                photos = uploaded
-            }
-            guard first.photoKeys.isEmpty || photos.count == first.photoKeys.count else { throw NumiError.invalidResponse }
-            guard current(account, token) else { return }
-            for photo in photos where photo.sortOrder < first.photoKeys.count && photo.sortOrder >= 0 {
-                try await disk.copyImage(account: account, from: first.photoKeys[photo.sortOrder], to: photo.cacheKey)
-                let originalKey = "original:" + first.photoKeys[photo.sortOrder]
-                if await disk.hasImage(account: account, key: originalKey) {
-                    try await disk.copyImage(account: account, from: originalKey, to: "original:" + photo.cacheKey)
-                }
-            }
-            guard current(account, token) else { return }
-            library.items[remote.id] = remote
-            for photo in photos { library.photos[photo.id] = photo }
-            try await disk.save(library, account: account)
-            guard current(account, token) else { return }
-            if first.sessionID != nil {
-                try? await disk.recordAddition("staged_photos_acknowledged", account: account, localID: first.id,
-                    sessionID: first.sessionID, requestID: first.input.identificationRequestId)
-            }
-            localToRemote[first.id] = remote.id
-            // A completed transfer must never leave a draft that can recreate this coin.
-            try await disk.clearAddDraft(account: account, matching: first.id)
-            // The remote item is durable before removing its pending record.
-            pendingCoins.removeAll { $0.id == first.id }
-            try await disk.savePending(pendingCoins, account: account)
-            guard current(account, token) else { return }
-            mediaRevision += 1
         }
+        await disk.diagnostic(sync, "queue_state_changed", stage: "sync",
+            details: ["pendingCount": .integer(Int64(pendingCoins.count)), "reason": .text("processed")])
+        if let firstFailure { throw firstFailure }
+    }
+    private func sendPendingCoin(_ first: PendingCoin, account: String, token: Int, operation: DiagnosticOperation) async throws {
+        await disk.diagnostic(operation, "operation_started", stage: "save",
+            details: ["pendingPhotos": .integer(Int64(first.photoKeys.count)), "reason": .text("pending_create")])
+        progress = "Отправка монеты…"
+        let remote: Coin
+        let savedPhotos: [CoinPhoto]?
+        if let saved = first.remoteCoin { remote = saved; savedPhotos = first.remotePhotos }
+        else {
+            let saved = try await api.createWithPhotos(first)
+            remote = saved.item; savedPhotos = saved.photos
+        }
+        guard current(account, token) else { return }
+        guard let index = pendingCoins.firstIndex(where: { $0.id == first.id }) else { return }
+        pendingCoins[index].remoteCoin = remote
+        pendingCoins[index].remotePhotos = savedPhotos
+        do { try await disk.savePending(pendingCoins, account: account) }
+        catch {
+            if current(account, token), let index = pendingCoins.firstIndex(where: { $0.id == first.id }) {
+                pendingCoins[index].remoteCoin = first.remoteCoin
+                pendingCoins[index].remotePhotos = first.remotePhotos
+            }
+            await disk.diagnostic(operation, "local_commit_failed", stage: "save", receipt: operation.lastSave(),
+                itemId: remote.id, error: error, details: ["mappingStored": .flag(first.remoteCoin != nil)])
+            throw DiagnosticLocalCommitFailure(cause: error)
+        }
+        await disk.diagnostic(operation, "local_commit_succeeded", stage: "save", receipt: operation.lastSave(),
+            itemId: remote.id, details: ["version": .integer(remote.version)])
+        if let hint = first.recognitionHint {
+            try await disk.saveRecognitionHint(hint, account: account, coinID: remote.id)
+        }
+        if let createdAt = first.coin.createdAt {
+            try? await disk.queueObservation(.added(item: remote.id, occurredAt: createdAt), account: account)
+        }
+        Task { await flushObservations() }
+        guard current(account, token) else { return }
+        let photos: [CoinPhoto]
+        guard continueSync(account, token) else { return }
+        if first.photoKeys.isEmpty { photos = [] }
+        else if first.sessionID != nil {
+            let transferred: [CoinPhoto]
+            if let savedPhotos { transferred = savedPhotos }
+            else { transferred = try await api.photos(itemID: remote.id) }
+            var matched = [CoinPhoto]()
+            for (position, key) in first.photoKeys.enumerated() {
+                guard let ready = try await disk.recoverStagedPhoto(transferred, account: account,
+                    key: key, itemID: remote.id, index: position)
+                else { throw NumiError.invalidResponse }
+                matched.append(ready)
+            }
+            photos = matched
+        }
+        else {
+            var uploaded = [CoinPhoto]()
+            let existing = try await api.photos(itemID: remote.id)
+            for (index, key) in first.photoKeys.enumerated() {
+                guard continueSync(account, token) else { return }
+                guard let data = await disk.image(account: account, key: key) else { throw NumiError.storage }
+                guard continueSync(account, token) else { return }
+                if let ready = recoveredUpload(existing, itemID: remote.id, data: data, index: index) {
+                    uploaded.append(ready)
+                } else {
+                    uploaded.append(try await api.uploadPhoto(itemID: remote.id, data: data, index: index))
+                }
+            }
+            photos = uploaded
+        }
+        guard first.photoKeys.isEmpty || photos.count == first.photoKeys.count else { throw NumiError.invalidResponse }
+        guard current(account, token) else { return }
+        for photo in photos where photo.sortOrder < first.photoKeys.count && photo.sortOrder >= 0 {
+            try await disk.copyImage(account: account, from: first.photoKeys[photo.sortOrder], to: photo.cacheKey)
+            let originalKey = "original:" + first.photoKeys[photo.sortOrder]
+            if await disk.hasImage(account: account, key: originalKey) {
+                try await disk.copyImage(account: account, from: originalKey, to: "original:" + photo.cacheKey)
+            }
+        }
+        guard current(account, token) else { return }
+        library.items[remote.id] = remote
+        for photo in photos { library.photos[photo.id] = photo }
+        do { try await disk.save(library, account: account) }
+        catch {
+            await disk.diagnostic(operation, "local_commit_failed", stage: "library", receipt: operation.lastSave(),
+                itemId: remote.id, error: error, details: ["mappingStored": .flag(true)])
+            throw DiagnosticLocalCommitFailure(cause: error)
+        }
+        guard current(account, token) else { return }
+        if first.sessionID != nil {
+            try? await disk.recordAddition("staged_photos_acknowledged", account: account, localID: first.id,
+                sessionID: first.sessionID, requestID: first.input.identificationRequestId)
+        }
+        localToRemote[first.id] = remote.id
+        // A completed transfer must never leave a draft that can recreate this coin.
+        try await disk.clearAddDraft(account: account, matching: first.id)
+        // The remote item is durable before removing its pending record.
+        let savedPending = pendingCoins.first { $0.id == first.id }
+        pendingCoins.removeAll { $0.id == first.id }
+        do { try await disk.savePending(pendingCoins, account: account) }
+        catch {
+            if current(account, token), let savedPending, !pendingCoins.contains(where: { $0.id == first.id }) { pendingCoins.append(savedPending) }
+            await disk.diagnostic(operation, "local_commit_failed", stage: "queue_acknowledgement", receipt: operation.lastSave(),
+                itemId: remote.id, error: error, details: ["mappingStored": .flag(true)])
+            throw DiagnosticLocalCommitFailure(cause: error)
+        }
+        await disk.diagnostic(operation, "operation_completed", stage: "save", itemId: remote.id,
+            details: ["pendingPhotos": .integer(0)])
+        guard current(account, token) else { return }
+        mediaRevision += 1
     }
     func refreshCoinValuationAvailability(_ id: String) async {
         guard let account = user?.id, !syncing, !fixture, let saved = library.items[id], saved.status == "active",
               !calculatingCoinIDs.contains(id),
-              saved.currentForecastAvailability == nil ||
-                (saved.currentValuationAvailability?.showDetails != true &&
-                 (saved.currentValuationAvailability == nil || saved.typeId != nil)),
               !pendingCoins.contains(where: { $0.id == id || $0.remoteCoin?.id == id }) else { return }
         let token = revision
         do {
@@ -905,9 +1007,9 @@ import SwiftUI
                   latest.valuation?.id == saved.valuation?.id, latest.valuationAvailability == saved.valuationAvailability,
                   latest.forecast == saved.forecast, latest.forecastAvailability == saved.forecastAvailability,
                   !calculatingCoinIDs.contains(id),
-                  remote.id == id, remote.version == saved.version,
-                  remote.currentValuationAvailability != nil || remote.currentForecastAvailability != nil else { return }
+                  remote.id == id, remote.version == saved.version else { return }
             latest.valuation = remote.valuation
+            latest.selectedValuationRead = true
             latest.valuationAvailability = remote.currentValuationAvailability
             latest.forecast = remote.forecast
             latest.forecastAvailability = remote.currentForecastAvailability
@@ -1025,6 +1127,41 @@ import SwiftUI
         requestValuationRecovery()
     }
     func recalculateCollection() async { await watchRevaluation(start: true) }
+
+    func browseCollection(_ selection: CollectionSelection) async throws -> CollectionProjectionPage {
+        guard let account = user?.id else { throw NumiError.sessionExpired }
+        let token = revision
+        var rows: [Coin] = []
+        var cursor: String?
+        var directory: String?
+        var pin: String?
+        var cursors = Set<String>()
+        var page: CollectionProjectionPage
+        repeat {
+            page = try await api.collectionProjections(cursor: cursor, directory: directory, pin: pin, selection: selection)
+            rows.append(contentsOf: page.items)
+            directory = page.directorySha256 ?? directory
+            pin = page.denominationPin ?? pin
+            cursor = page.nextCursor
+            if let cursor, !cursors.insert(cursor).inserted { throw NumiError.unavailable }
+        } while cursor != nil
+        try Task.checkCancellation()
+        guard current(account, token) else { throw CancellationError() }
+        for coin in rows where !deletedCoinIDs.contains(coin.id) && !deletingCoinIDs.contains(coin.id) &&
+            !pendingCoins.contains(where: { $0.id == coin.id || $0.remoteCoin?.id == coin.id }) {
+            if coin.version >= (library.items[coin.id]?.version ?? 0) {
+                var updated = coin
+                updated.initialValuationAttemptVersion = library.items[coin.id]?.initialValuationAttemptVersion
+                library.items[coin.id] = updated
+            }
+        }
+        try await disk.save(library, account: account)
+        page.items = rows
+        return page
+    }
+
+    var hasLocalUIFixtures: Bool { fixture }
+
     func refreshCollectionSummary() async {
         guard let account = user?.id, !fixture else { return }
         guard !transferDeferred else { summaryRefreshRequested = true; return }
@@ -1078,23 +1215,26 @@ import SwiftUI
                 guard pendingCoins.isEmpty else { throw NumiError.server("Не удалось отправить изменения коллекции.") }
             }
             guard current(account, token) else { return }
-            var job = start ? try await api.startCollectionRevaluation(requestID: UUID().uuidString)
-                : try await api.collectionRevaluation()
-            var lastProcessed = -1
-            var watchedRunning = false
+            var job: CollectionRevaluationJob?
+            if start {
+                let requestID = revaluationRequests[account] ?? UUID().uuidString
+                revaluationRequests[account] = requestID
+                job = try await api.startCollectionRevaluation(requestID: requestID)
+                revaluationRequests.removeValue(forKey: account)
+            } else {
+                job = try await api.collectionRevaluation()
+            }
             while current(account, token) {
                 collectionRevaluation = job
-                if let result = job, result.processed != lastProcessed || !result.running {
-                    await waitForSync()
-                    await sync(includePhotos: false)
-                    if let error { throw NumiError.server(error) }
-                    lastProcessed = result.processed
-                }
                 guard job?.running == true else {
-                    if job != nil && (start || watchedRunning) { await refreshCollectionSummary() }
+                    if job != nil {
+                        await waitForSync()
+                        await sync(includePhotos: false)
+                        if let error { throw NumiError.server(error) }
+                    }
+                    if job?.status == "completed" { await refreshCollectionSummary() }
                     break
                 }
-                watchedRunning = true
                 try await Task.sleep(nanoseconds: 1_500_000_000)
                 job = try await api.collectionRevaluation()
             }
@@ -1152,45 +1292,34 @@ import SwiftUI
             availability = current.version == expected.version ? current.currentValuationAvailability : nil
         }
         guard availability?.canRecalculate == true, current(account, token) else { return }
-        let valuation = try await api.recalculate(itemID: expected.id)
-        let updated = try? await api.item(expected.id)
-        let projection = updated?.version == expected.version ? updated?.currentValuationAvailability : nil
-        guard current(account, token), !deletedCoinIDs.contains(expected.id), !deletingCoinIDs.contains(id),
-              let currentCoin = coins.first(where: { $0.id == id || $0.id == remoteID }),
-              currentCoin.sameValuationInputs(as: specimen) else { throw CancellationError() }
+        let key = "\(account):\(expected.id):\(expected.version)"
+        let requestID = valuationRequests[key] ?? UUID().uuidString
+        valuationRequests[key] = requestID
+        _ = try await api.recalculate(itemID: expected.id, requestID: requestID)
+        let updated = try await api.item(expected.id)
+        valuationRequests.removeValue(forKey: key)
+        guard current(account, token), updated.version == expected.version,
+               !deletedCoinIDs.contains(expected.id), !deletingCoinIDs.contains(id),
+               let currentCoin = coins.first(where: { $0.id == id || $0.id == remoteID }),
+               currentCoin.sameValuationInputs(as: specimen) else { throw CancellationError() }
+        let projection = updated.currentValuationAvailability
         if let index = pendingCoins.firstIndex(where: { $0.id == id }) {
-            pendingCoins[index].coin.valuation = valuation
+            pendingCoins[index].coin.valuation = updated.valuation
             pendingCoins[index].coin.valuationAvailability = projection
-            pendingCoins[index].remoteCoin?.valuation = valuation
+            pendingCoins[index].coin.selectedValuationRead = true
+            pendingCoins[index].coin.initialValuationAttemptVersion = updated.version
+            pendingCoins[index].remoteCoin?.valuation = updated.valuation
             pendingCoins[index].remoteCoin?.valuationAvailability = projection
+            pendingCoins[index].remoteCoin?.selectedValuationRead = true
+            pendingCoins[index].remoteCoin?.initialValuationAttemptVersion = updated.version
             try await disk.savePending(pendingCoins, account: account)
         }
-        library.items[expected.id]?.valuation = valuation
+        library.items[expected.id]?.valuation = updated.valuation
         library.items[expected.id]?.valuationAvailability = projection
+        library.items[expected.id]?.selectedValuationRead = true
+        library.items[expected.id]?.initialValuationAttemptVersion = updated.version
+        collectionValuationRevision += 1
         try await disk.save(library, account: account)
-    }
-
-    func recalculateForecast(_ id: String) async throws {
-        guard let account = user?.id else { throw NumiError.sessionExpired }
-        guard !fixture, !syncing, !calculatingCoinIDs.contains(id),
-              let saved = library.items[id], saved.currentForecastAvailability?.allowsCalculation == true,
-              !pendingCoins.contains(where: { $0.id == id || $0.remoteCoin?.id == id }),
-              !deletedCoinIDs.contains(id), !deletingCoinIDs.contains(id) else { throw NumiError.unavailable }
-        let token = revision
-        calculatingCoinIDs.insert(id)
-        defer { if current(account, token) { calculatingCoinIDs.remove(id) } }
-        let result = try await api.recalculate(itemID: id, forecast: true)
-        guard current(account, token), !deletedCoinIDs.contains(id), !deletingCoinIDs.contains(id),
-              !pendingCoins.contains(where: { $0.id == id || $0.remoteCoin?.id == id }),
-              var latest = library.items[id], latest.version == saved.version,
-              latest.sameValuationInputs(as: saved) else { throw CancellationError() }
-        guard let forecast = result.forecast, forecast.isCurrent(version: latest.version) else {
-            throw NumiError.unavailable
-        }
-        latest.forecast = forecast
-        library.items[id] = latest
-        try await disk.save(library, account: account)
-        await refreshCollectionSummary()
     }
 
     func setValuationQuality(_ id: String, grade: String) async throws {

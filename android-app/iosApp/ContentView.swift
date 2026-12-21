@@ -224,15 +224,9 @@ struct AlbumCoinTile: View {
             if model.pendingCoins.contains(where: { $0.id == coin.id }) {
                 Label("Ожидает отправки", systemImage: "arrow.triangle.2.circlepath").font(.caption).foregroundColor(Cabinet.copper)
             }
-            if let valuation = coin.currentValuationAvailability, let amount = valuation.amountMinor, let currency = valuation.currency {
-                Text((valuation.isMetal ? "≥\u{00a0}" : "≈\u{00a0}") + Golos.wrappedAmount(money(amount, currency: currency)))
-                    .font(Golos.heading(15, relativeTo: .subheadline)).fixedSize(horizontal: false, vertical: true)
-                    .foregroundColor(valuation.isMetal ? Cabinet.copper : Cabinet.green)
-            } else if let forecast = coin.currentForecast {
-                Text("Прогноз \(Golos.wrappedAmount(money(forecast.medianMinor, currency: forecast.currency)))")
-                    .font(Golos.heading(15, relativeTo: .subheadline)).fixedSize(horizontal: false, vertical: true)
-                    .foregroundColor(Cabinet.green)
-            }
+            Text(coin.selectedValuationText ?? "Не установлено")
+                .font(Golos.heading(15, relativeTo: .subheadline)).fixedSize(horizontal: false, vertical: true)
+                .foregroundColor(coin.selectedValuationText == nil ? Cabinet.muted : Cabinet.green)
         }.frame(maxWidth: .infinity, alignment: .topLeading)
     }
 }

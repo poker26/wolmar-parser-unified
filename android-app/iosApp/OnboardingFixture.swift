@@ -8,6 +8,8 @@ final class OnboardingFixtureProtocol: URLProtocol {
     private static var savedPhotos: [[String: Any]] = []
     private static var identifyCalls = 0
     private static var sessionExpiryIssued = false
+    private static var failedCatalogRequests: Set<String> = []
+    private static var demoCoinValued = false
     private static let photoBytesLock = NSLock()
     private static var photoBytes: [Int: Data] = [:]
     private static let lock = NSLock()
@@ -27,6 +29,9 @@ final class OnboardingFixtureProtocol: URLProtocol {
         } else if path.contains("/auth/") {
             body = ["user": ["id": "onboarding-user", "email": path.hasSuffix("/guest") ? "" : "new@example.invalid", "isGuest": path.hasSuffix("/guest")]]
             headers["Set-Cookie"] = "__Host-wolmar_session=fixture; Path=/; Secure; HttpOnly, __Host-wolmar_csrf=csrf-fixture; Path=/; Secure"
+        } else if path == "/api/v1/account/deletion",
+                  ProcessInfo.processInfo.arguments.contains("-numi-deletion-warning") {
+            status = 401; body = ["error": ["code": "reauthentication_failed"]]
         } else if path == "/api/v1/notifications/preferences" {
             if ProcessInfo.processInfo.arguments.contains("-numi-notification-preferences-fail") {
                 status = 503; body = ["error": ["code": "fixture_unavailable"]]
@@ -50,6 +55,10 @@ final class OnboardingFixtureProtocol: URLProtocol {
                 ? "25 рублей. Вторая Камчатская экспедиция. Памятная монета Банка России"
                 : "25 рублей. Камчатская экспедиция"
             body = ["total": 1, "items": [["id": 42, "name_full": name, "year": 2004, "country": "Россия", "metal": "silver", "mintage": 1000]]]
+        } else if (path == "/api/v1/catalog/types/42" || path == "/api/v1/catalog/types/42/market"),
+                  ProcessInfo.processInfo.arguments.contains("-numi-catalog-retry"),
+                  Self.failedCatalogRequests.insert(path).inserted {
+            status = 503; body = ["error": ["code": "fixture_unavailable"]]
         } else if path == "/api/v1/catalog/types/42" {
             body = ["type": ["id": 42, "name_full": "25 рублей. Камчатская экспедиция", "year": 2004, "country": "Россия", "metal": "silver", "mintage": 1000], "issues": []]
         } else if path == "/api/v1/catalog/types/42/market" {
@@ -154,6 +163,18 @@ final class OnboardingFixtureProtocol: URLProtocol {
                     Self.savedCoin = coin; body = ["item": coin]
                 }
             } else { status = 404; body = ["error": ["code": "not_found"]] }
+        } else if path == "/api/v1/collection/items/demo-1", request.httpMethod == "GET",
+                  ProcessInfo.processInfo.arguments.contains("-numi-valuation-starts-on-open") {
+            let availability: [String: Any] = Self.demoCoinValued
+                ? ["contract": "numi-collection-valuation-v1", "itemVersion": 1, "state": "metal",
+                   "canRecalculate": true, "currency": "RUB", "amountMinor": 125000]
+                : ["contract": "numi-collection-valuation-v1", "itemVersion": 1, "state": "temporarily_unavailable",
+                   "canRecalculate": true]
+            var coin: [String: Any] = ["id": "demo-1", "version": 1, "status": "active", "valuationAvailability": availability]
+            if Self.demoCoinValued {
+                coin["valuation"] = ["id": "fixture-floor", "status": "floor_only", "currency": "RUB", "amountMinor": 125000]
+            }
+            body = ["item": coin]
         } else if path == "/api/v1/collection/items/saved-first-coin" && request.httpMethod == "GET" {
             if let coin = Self.savedCoin { body = ["item": coin] }
             else { status = 404; body = ["error": ["code": "not_found"]] }
@@ -161,6 +182,9 @@ final class OnboardingFixtureProtocol: URLProtocol {
             if request.value(forHTTPHeaderField: "X-CSRF-Token") != "csrf-fixture" {
                 status = 403; body = ["error": ["code": "csrf_failed"]]
             } else { Self.savedCoin = nil; Self.savedPhotos = []; status = 204 }
+        } else if path == "/api/v1/collection/items" && request.httpMethod == "GET" {
+            let items = Self.savedCoin.map { [$0] } ?? []
+            body = ["items": items, "total": items.count]
         } else if path.hasSuffix("/sync") {
             var changes: [[String: Any]] = []
             if let coin = Self.savedCoin { changes = [["seq": "1", "entityKind": "item", "entityId": "saved-first-coin", "itemId": "saved-first-coin", "operation": "upsert", "item": coin]] }
@@ -178,10 +202,12 @@ final class OnboardingFixtureProtocol: URLProtocol {
             body = ["job": ["requestId": requestID, "status": "completed", "total": 2, "processed": 2,
                             "valued": 1, "unvalued": 1, "failed": 0, "skipped": 0]]
         } else if path.hasSuffix("/valuation/recalculate") {
+            if path == "/api/v1/collection/items/demo-1/valuation/recalculate" { Self.demoCoinValued = true }
             if var coin = Self.savedCoin, let version = coin["version"] as? Int {
                 coin["valuationAvailability"] = ["contract": "numi-collection-valuation-v1", "itemVersion": version,
                     "state": "metal", "canRecalculate": true, "currency": "RUB", "amountMinor": 125000,
                     "snapshotId": "fixture-floor", "calculatedAt": "2026-11-08T10:00:00Z"]
+                coin["valuation"] = ["id": "fixture-floor", "status": "floor_only", "currency": "RUB", "amountMinor": 125000]
                 Self.savedCoin = coin
             }
             body = ["valuation": ["id": "fixture-floor", "status": "floor_only", "estimateKind": "metal_floor",

@@ -42,4 +42,42 @@ final class MobileObservationsTests: XCTestCase {
         let empty = try await reopened.pendingObservations(account: "a")
         XCTAssertTrue(empty.isEmpty)
     }
+    func testDiagnosticQueuePartialAcknowledgementAndRestart() throws {
+        var queue = MobileObservationQueue()
+        let operation = UUID().uuidString
+        let first = MobileDiagnostic(operationId: operation, name: "http_finished", stage: "save", level: "info")
+        var second = first; second.id = UUID().uuidString; second.code = "future_code"
+        var third = first; third.id = UUID().uuidString
+        queue.add(event)
+        queue.addDiagnostic(first); queue.addDiagnostic(second); queue.addDiagnostic(third)
+        let data = try JSONEncoder().encode(queue)
+        queue = try JSONDecoder().decode(MobileObservationQueue.self, from: data)
+        let batch = try queue.batch(account: "a", maximum: 100)
+        let sent = try XCTUnwrap(batch.diagnostics)
+        XCTAssertEqual(sent.count, 3)
+        XCTAssertEqual(try JSONSerialization.jsonObject(with: JSONEncoder().encode(sent[1].details)) as? [String: Int], ["sequence": 2])
+        let ack = MobileObservationAck(acceptedIds: [event.id], acceptedDiagnosticIds: [first.id], rejectedDiagnostics: [
+            DiagnosticRejection(id: second.id, code: "unsupported_diagnostic_schema", retryable: false),
+            DiagnosticRejection(id: third.id, code: "temporary", retryable: true)])
+        XCTAssertEqual(queue.acknowledge(ack, batch: batch), 3)
+        XCTAssertEqual(queue.diagnostics?.map(\.id), [third.id])
+        XCTAssertEqual(queue.rejected?.map { $0.event.id }, [second.id])
+        let encoder = JSONEncoder(); encoder.outputFormatting = .sortedKeys
+        XCTAssertEqual(try encoder.encode(queue.diagnostics?.first), try encoder.encode(sent.last))
+    }
+
+    func testDiagnosticBatchLimitAndLegacyQueueDecode() throws {
+        let legacy = Data("{\"pending\":[],\"sent\":[]}".utf8)
+        var queue = try JSONDecoder().decode(MobileObservationQueue.self, from: legacy)
+        queue.add(event)
+        for _ in 0..<30 {
+            queue.addDiagnostic(MobileDiagnostic(operationId: UUID().uuidString, name: "http_started", stage: "http",
+                level: "info", details: ["sample": .text(String(repeating: "x", count: 3000))]))
+        }
+        let batch = try queue.batch(account: "a", maximum: 100)
+        XCTAssertLessThanOrEqual(try JSONEncoder().encode(batch).count, 48 * 1024)
+        XCTAssertNil(try queue.batch(account: "a", maximum: 1).diagnostics)
+        queue.acknowledge([event.id])
+        XCTAssertEqual(try queue.batch(account: "a", maximum: 1).diagnostics?.first?.id, batch.diagnostics?.first?.id)
+    }
 }

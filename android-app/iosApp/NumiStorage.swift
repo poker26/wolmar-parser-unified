@@ -34,6 +34,43 @@ actor LibraryDisk {
         queue.acknowledge(ids)
         try saveObservations(queue, account: account)
     }
+    func observationBatch(account: String, maximum: Int) throws -> MobileObservationBatch {
+        try observationQueue(account: account).batch(account: account, maximum: maximum)
+    }
+    func acknowledgeBatch(_ ack: MobileObservationAck, batch: MobileObservationBatch) throws -> Int {
+        var queue = try observationQueue(account: batch.accountId)
+        let count = queue.acknowledge(ack, batch: batch)
+        try saveObservations(queue, account: batch.accountId)
+        return count
+    }
+    func diagnostic(_ operation: DiagnosticOperation, _ name: String, stage: String,
+                    receipt: DiagnosticReceipt? = nil, itemId: String? = nil,
+                    sessionId: String? = nil, decisionId: String? = nil, mutationId: String? = nil,
+                    retryCount: Int? = nil, code: String? = nil, error: Error? = nil,
+                    details: [String: DiagnosticValue] = [:]) {
+        guard diagnosticUUID(operation.account) != nil, diagnosticUUID(operation.id) != nil else { return }
+        let safeCode = code.flatMap { $0.range(of: "^[a-zA-Z0-9_.-]{1,200}$", options: .regularExpression) != nil ? $0 : nil }
+        var event = MobileDiagnostic(operationId: operation.id, name: name, stage: stage,
+            level: error != nil || safeCode != nil ? "error" : "info")
+        event.localId = diagnosticUUID(operation.localId)
+        event.itemId = diagnosticUUID(itemId)
+        event.identificationSessionId = diagnosticUUID(sessionId)
+        event.decisionId = diagnosticUUID(decisionId)
+        event.clientMutationId = diagnosticUUID(mutationId)
+        event.requestId = diagnosticUUID(receipt?.requestId)
+        event.saveAttemptId = diagnosticUUID(receipt?.saveAttemptId)
+        event.httpStatus = receipt?.httpStatus
+        event.retryCount = retryCount
+        event.code = safeCode ?? error.map { String(describing: type(of: $0)) }
+        event.message = error.map { String(reflecting: type(of: $0)) }
+        if error != nil { event.stack = Thread.callStackSymbols.prefix(30).joined(separator: "\n") }
+        event.details = details
+        do {
+            var queue = try observationQueue(account: operation.account)
+            queue.addDiagnostic(event)
+            try saveObservations(queue, account: operation.account)
+        } catch { NSLog("Mobile diagnostic persistence failed") }
+    }
     func load(account: String) throws -> LibrarySnapshot {
         let url = folder(account: account).appendingPathComponent("collection.json")
         guard FileManager.default.fileExists(atPath: url.path) else { return LibrarySnapshot() }
@@ -49,7 +86,13 @@ actor LibraryDisk {
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         try JSONEncoder().encode(state).write(to: target.appendingPathComponent("collection-browser.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
-    func saveRecognitionTiming(_ timing: RecognitionTiming, account: String) throws {
+    func saveRecognitionTiming(_ timing: RecognitionTiming, account: String, localID: String? = nil) throws {
+        if let localID {
+            diagnostic(DiagnosticOperation(account: account, id: localID, localId: localID),
+                "recognition_timing", stage: "recognition",
+                receipt: timing.statusCode.map { DiagnosticReceipt(requestId: timing.requestID, saveAttemptId: nil, httpStatus: $0) },
+                details: ["totalMs": .integer(Int64(timing.totalMs)), "preparationMs": .integer(Int64(timing.preparationMs))])
+        }
         let target = folder(account: account)
         try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
         try JSONEncoder().encode(timing).write(to: target.appendingPathComponent("recognition-timing.json"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
@@ -58,6 +101,8 @@ actor LibraryDisk {
         let pattern = "^[A-Za-z0-9_-]{1,128}$"
         guard ["coin_local_retained", "coin_addition_finished", "staged_photos_acknowledged"].contains(stage),
               localID.range(of: pattern, options: .regularExpression) != nil else { return }
+        diagnostic(DiagnosticOperation(account: account, id: localID, localId: localID), stage,
+            stage: "addition", sessionId: sessionID)
         var event: [String: Any] = ["stage": stage, "localID": localID,
             "occurredAt": ISO8601DateFormatter().string(from: Date())]
         if let sessionID, sessionID.range(of: pattern, options: .regularExpression) != nil { event["identificationSessionId"] = sessionID }

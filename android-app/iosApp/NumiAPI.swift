@@ -1,5 +1,6 @@
 import Foundation
 import Security
+import CryptoKit
 
 struct SavedCookie: Codable {
     var name: String; var value: String; var expires: Date?
@@ -60,6 +61,8 @@ actor NumiAPI {
     private var user: NumiUser?
     private var generation = 0
     private var authenticationRequired = false
+    private var diagnosticDisk: LibraryDisk?
+    func setDiagnosticDisk(_ disk: LibraryDisk) { diagnosticDisk = disk }
     private var authenticationHandler: (@Sendable (String) -> Void)?
     private(set) var lastRecognitionTiming: RecognitionTiming?
 
@@ -103,7 +106,9 @@ actor NumiAPI {
         }
     }
     func mobileObservations(_ batch: MobileObservationBatch) async throws -> MobileObservationAck {
+        guard user?.id == batch.accountId else { throw CancellationError() }
         try await ensureGuestSession()
+        guard user?.id == batch.accountId else { throw CancellationError() }
         return try await request("api/v1/analytics/mobile-observations", method: "POST", body: JSONEncoder().encode(batch))
     }
     func notificationOwner() -> PushAccount? {
@@ -226,13 +231,36 @@ actor NumiAPI {
         if let cursor { parts.queryItems?.append(URLQueryItem(name: "cursor", value: cursor)) }
         return try await request("api/v1/collection/sync?" + (parts.percentEncodedQuery ?? ""))
     }
-    func collectionProjections(cursor: String?, directory: String?, pin: String?) async throws -> CollectionProjectionPage {
+    func collectionProjections(cursor: String?, directory: String?, pin: String?,
+                               selection: CollectionSelection? = nil) async throws -> CollectionProjectionPage {
         var parts = URLComponents()
         parts.queryItems = [URLQueryItem(name: "limit", value: "100")]
+        if let selection {
+            parts.queryItems?.append(contentsOf: [
+                URLQueryItem(name: "materialGroups", value: "1"),
+                URLQueryItem(name: "sort", value: selection.sort),
+                selection.sold ? URLQueryItem(name: "status", value: "sold") : URLQueryItem(name: "scope", value: "owned"),
+            ])
+            if !selection.query.isEmpty { parts.queryItems?.append(URLQueryItem(name: "q", value: selection.query)) }
+            for country in selection.countries.sorted() {
+                parts.queryItems?.append(URLQueryItem(name: selection.countries.count == 1 ? "country" : "countries", value: country))
+            }
+            for material in selection.materialGroupIDs.sorted() {
+                parts.queryItems?.append(URLQueryItem(name: selection.materialGroupIDs.count == 1 ? "materialGroupId" : "materialGroupIds", value: material))
+            }
+            for (name, value) in [("yearFrom", selection.yearFrom), ("yearTo", selection.yearTo),
+                                  ("denomination", selection.denomination), ("grade", selection.grade)] where !value.isEmpty {
+                parts.queryItems?.append(URLQueryItem(name: name, value: value))
+            }
+            if selection.unlinked { parts.queryItems?.append(URLQueryItem(name: "unlinked", value: "1")) }
+        }
         if let directory { parts.queryItems?.append(URLQueryItem(name: "materialDirectorySha256", value: directory)) }
         if let pin { parts.queryItems?.append(URLQueryItem(name: "denominationPin", value: pin)) }
         if let cursor { parts.queryItems?.append(URLQueryItem(name: "cursor", value: cursor)) }
-        return try await request("api/v1/collection/items?" + (parts.percentEncodedQuery ?? ""))
+        let query = (parts.percentEncodedQuery ?? "").replacingOccurrences(of: "+", with: "%2B")
+        var page: CollectionProjectionPage = try await request("api/v1/collection/items?" + query)
+        for index in page.items.indices { page.items[index].selectedValuationRead = true }
+        return page
     }
     func collectionDenominations(_ query: String, cursor: String?, pin: String?) async throws -> CollectionDenominationPage {
         var parts = URLComponents()
@@ -245,12 +273,11 @@ actor NumiAPI {
         let response: MarketResponse = try await request("api/v1/collection/items/\(escaped(itemID))/market")
         return response.market
     }
-    func recalculate(itemID: String, forecast: Bool = false) async throws -> CoinValuation {
+    func recalculate(itemID: String, requestID: String = UUID().uuidString) async throws -> CoinValuation {
         struct ValuationResponse: Decodable { let valuation: CoinValuation }
         let response: ValuationResponse = try await request(
             "api/v1/collection/items/\(escaped(itemID))/valuation/recalculate",
-            method: "POST", body: Data((forecast ? #"{"target":"forecast"}"# : "{}").utf8),
-            headers: forecast ? ["Idempotency-Key": UUID().uuidString] : [:])
+            method: "POST", body: Data("{}".utf8), headers: ["Idempotency-Key": requestID])
         return response.valuation
     }
     func startCollectionRevaluation(requestID: String) async throws -> CollectionRevaluationJob? {
@@ -366,7 +393,12 @@ actor NumiAPI {
         }
     }
     private func sendPhoto(itemID: String, data: Data, index: Int) async throws -> CoinPhoto {
-        let intentInput = PhotoUploadIntentInput(side: index == 0 ? "obverse" : "reverse", mimeType: "image/jpeg", byteSize: data.count, sortOrder: index)
+        let operation = DiagnosticOperation.current
+        let side = index == 0 ? "obverse" : "reverse"
+        let metadata: [String: DiagnosticValue] = ["side": .text(side), "fileExists": .flag(true),
+            "byteSize": .integer(Int64(data.count)), "sha256": .text(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined())]
+        if let operation { await diagnosticDisk?.diagnostic(operation, "photo_prepared", stage: "photo", itemId: itemID, details: metadata) }
+        let intentInput = PhotoUploadIntentInput(side: side, mimeType: "image/jpeg", byteSize: data.count, sortOrder: index)
         let intent: PhotoUploadIntentResponse = try await request("api/v1/collection/items/\(escaped(itemID))/photos/upload-intent",
             method: "POST", body: JSONEncoder().encode(intentInput))
         guard let url = URL(string: intent.upload.url), url.scheme == "https", intent.upload.method.uppercased() == "PUT" else { throw NumiError.invalidResponse }
@@ -376,11 +408,17 @@ actor NumiAPI {
         guard let response = raw as? HTTPURLResponse, (200..<300).contains(response.statusCode) else { throw NumiError.unavailable }
         let completed: PhotoResponse = try await request("api/v1/collection/items/\(escaped(itemID))/photos/complete",
             method: "POST", body: JSONEncoder().encode(PhotoCompleteInput(photoId: intent.photo.id)))
+        if let operation {
+            await diagnosticDisk?.diagnostic(operation, "photo_delivered", stage: "photo", itemId: itemID,
+                details: metadata.merging(["uploadId": .text(intent.photo.id), "ready": .flag(true)]) { _, new in new })
+        }
         return completed.photo
     }
     func item(_ id: String) async throws -> Coin {
         let response: ItemResponse = try await request("api/v1/collection/items/\(escaped(id))")
-        return response.item
+        var item = response.item
+        item.selectedValuationRead = true
+        return item
     }
     func update(_ id: String, version: Int64, input: UpdateCoinInput) async throws -> Coin {
         let response: ItemResponse = try await request("api/v1/collection/items/\(escaped(id))", method: "PATCH",
@@ -458,19 +496,58 @@ actor NumiAPI {
                                       headers extraHeaders: [String: String] = [:], timing: RecognitionMetricsDelegate? = nil) async throws -> T {
         try checkAuthentication(path)
         let revision = generation
+        let traced = path.hasPrefix("api/v1/collection/") || path.hasPrefix("api/v1/catalog/")
+        let operation = traced ? user.map { DiagnosticOperation.current ?? DiagnosticOperation(account: $0.id) } : nil
+        if let operation, operation.account != user?.id { throw CancellationError() }
+        let template = String(path.split(separator: "?", maxSplits: 1)[0])
+            .replacingOccurrences(of: "[0-9a-fA-F-]{36}|(?<=/)[0-9]+(?=/|$)", with: "{id}", options: .regularExpression)
+        let attempt = operation?.attempt(method + template)
+        let start = ProcessInfo.processInfo.systemUptime
         let data: Data; let raw: URLResponse
         var outgoing = makeRequest(path, method: method, body: body)
         if let contentType { outgoing.setValue(contentType, forHTTPHeaderField: "Content-Type") }
         if let timeout { outgoing.timeoutInterval = timeout }
         for (key, value) in extraHeaders { outgoing.setValue(value, forHTTPHeaderField: key) }
+        if let operation {
+            outgoing.setValue(operation.id, forHTTPHeaderField: "X-Numi-Operation-ID")
+            await diagnosticDisk?.diagnostic(operation, "http_started", stage: "http",
+                mutationId: extraHeaders["Idempotency-Key"], retryCount: attempt,
+                details: ["method": .text(method), "path": .text(template)])
+            guard revision == generation, user?.id == operation.account else { throw CancellationError() }
+        }
         do {
             if let timing { (data, raw) = try await session.data(for: outgoing, delegate: timing) }
             else { (data, raw) = try await session.data(for: outgoing) }
         }
-        catch is CancellationError { throw CancellationError() }
-        catch { throw NumiError.unavailable }
-        guard revision == generation else { throw CancellationError() }
+        catch {
+            if let operation {
+                await diagnosticDisk?.diagnostic(operation, error is CancellationError ? "operation_interrupted" : "http_failed",
+                    stage: "http", mutationId: extraHeaders["Idempotency-Key"], retryCount: attempt, error: error,
+                    details: ["method": .text(method), "path": .text(template),
+                              "elapsedMs": .integer(Int64((ProcessInfo.processInfo.systemUptime - start) * 1000))])
+            }
+            if error is CancellationError { throw CancellationError() }
+            throw NumiError.unavailable
+        }
         guard let response = raw as? HTTPURLResponse else { throw NumiError.invalidResponse }
+        if let operation {
+            let receipt = DiagnosticReceipt(requestId: response.value(forHTTPHeaderField: "X-Request-Id"),
+                saveAttemptId: response.value(forHTTPHeaderField: "X-Numi-Save-Attempt-ID"), httpStatus: response.statusCode)
+            if method == "POST", template == "api/v1/collection/items" || template.hasSuffix("/save") { operation.saveReceipt(receipt) }
+            let payload = !(200..<300).contains(response.statusCode) || path.hasPrefix("api/v1/collection/identify") || path.hasSuffix("/result")
+                ? (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) : nil
+            let code = (payload?["error"] as? [String: Any])?["code"] as? String
+            await diagnosticDisk?.diagnostic(operation, "http_finished", stage: "http",
+                receipt: receipt, mutationId: extraHeaders["Idempotency-Key"], retryCount: attempt, code: code,
+                details: ["method": .text(method), "path": .text(template),
+                          "elapsedMs": .integer(Int64((ProcessInfo.processInfo.systemUptime - start) * 1000))])
+            if let payload, let recognition = payload["recognitionError"] as? [String: Any] {
+                await diagnosticDisk?.diagnostic(operation, "recognition_failed", stage: "recognition", receipt: receipt,
+                    sessionId: payload["identificationSessionId"] as? String, decisionId: payload["decisionId"] as? String,
+                    code: recognition["code"] as? String)
+            }
+        }
+        guard revision == generation else { throw CancellationError() }
         let headers = response.allHeaderFields.reduce(into: [String: String]()) { result, pair in result[String(describing: pair.key)] = String(describing: pair.value) }
         for cookie in HTTPCookie.cookies(withResponseHeaderFields: headers, for: baseURL)
         where ["__Host-wolmar_session", "__Host-wolmar_csrf", "wolmar_session", "wolmar_csrf"].contains(cookie.name) {
@@ -492,10 +569,17 @@ actor NumiAPI {
             if [404, 409].contains(response.statusCode) && path.hasPrefix("api/v1/collection/items/") && path.hasSuffix("/sale-comparison") {
                 throw SaleComparisonNotFound()
             }
+            if path == "api/v1/analytics/mobile-observations" { throw ObservationHTTPFailure(status: response.statusCode) }
             if path.hasPrefix("api/v1/notifications/") { throw NotificationFailure(status: response.statusCode) }
             let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
             if (json?["error"] as? [String: Any])?["resetRequired"] as? Bool == true { throw SyncResetRequired() }
             let code = (json?["error"] as? [String: Any])?["code"] as? String
+            if path == "api/v1/account/deletion" {
+                if code == "deletion_already_scheduled" {
+                    throw NumiError.server("Удаление аккаунта уже запланировано.")
+                }
+                throw NumiError.server("Не удалось запросить удаление аккаунта. Повторите попытку.")
+            }
             if path.hasPrefix("api/v1/collection/items?") {
                 if response.statusCode == 409 && ["denomination_version_changed", "denomination_filter_changed"].contains(code ?? "") {
                     throw DenominationSearchConflict()
@@ -509,7 +593,15 @@ actor NumiAPI {
             throw NumiError.server("Не удалось выполнить запрос. Код сервера: \(response.statusCode).")
         }
         do { return try JSONDecoder().decode(T.self, from: data) }
-        catch { throw NumiError.invalidResponse }
+        catch {
+            if let operation {
+                await diagnosticDisk?.diagnostic(operation, "response_decode_failed", stage: "http",
+                    receipt: DiagnosticReceipt(requestId: response.value(forHTTPHeaderField: "X-Request-Id"),
+                        saveAttemptId: response.value(forHTTPHeaderField: "X-Numi-Save-Attempt-ID"), httpStatus: response.statusCode),
+                    code: "invalid_response", error: error)
+            }
+            throw NumiError.invalidResponse
+        }
     }
 }
 struct SyncResetRequired: Error {}

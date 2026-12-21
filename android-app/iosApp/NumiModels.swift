@@ -36,6 +36,7 @@ struct CoinValuation: Codable {
     var basis: ValuationSnapshotReference? = nil
     var forecast: CollectionForecast? = nil
     var valuationAvailability: ValuationAvailability? = nil
+    var amountMinor: Int64? = nil
     var requiresQuality: Bool { abstainReason == "grade_required" }
     var isFloor: Bool { status == "floor_only" || estimateKind == "metal_floor" }
     var summaryBasis: String? {
@@ -170,6 +171,12 @@ struct Coin: Codable, Identifiable {
     var denominationNormalization: DenominationProjection? = nil
     var valuationAvailability: ValuationAvailability? = nil
     var forecast: CollectionForecast? = nil
+    var selectedValuationRead: Bool? = nil
+    var initialValuationAttemptVersion: Int64? = nil
+    var selectedValuationText: String? {
+        guard let amount = valuation?.amountMinor, let currency = valuation?.currency else { return nil }
+        return Golos.wrappedAmount(money(amount, currency: currency))
+    }
     var title: String { CoinName(label: userLabel, source: userLabelSource).title(catalogName: typeName) }
     var isInCollection: Bool { status == "active" || status == "archived" }
     var currentValuationAvailability: ValuationAvailability? {
@@ -193,7 +200,9 @@ struct Coin: Codable, Identifiable {
         guard status == "active", let forecast, forecast.isCurrent(version: version) else { return nil }
         return forecast
     }
-    var needsInitialValuation: Bool { valuation == nil && currentValuationAvailability?.canRecalculate == true }
+    var needsInitialValuation: Bool {
+        valuation == nil && initialValuationAttemptVersion != version && currentValuationAvailability?.canRecalculate == true
+    }
     func sameValuationInputs(as other: Coin) -> Bool {
         typeId == other.typeId && issueId == other.issueId && identifiedYear == other.identifiedYear &&
             (properties?.values ?? [:]) == (other.properties?.values ?? [:]) && gradeCode == other.gradeCode &&
@@ -288,11 +297,30 @@ struct DenominationMatches {
     var cached = false
 }
 struct CollectionProjectionPage: Decodable {
-    let items: [Coin]
+    var items: [Coin]
     let nextCursor: String?
     let directorySha256: String?
     let materialNormalizationStatus: String?
     let denominationPin: String?
+    let total: Int?
+    let countryOptions: [String]?
+    let materialGroups: [CollectionMaterialOption]?
+}
+struct CollectionMaterialOption: Codable, Identifiable {
+    let id: String
+    let label: String
+}
+struct CollectionSelection: Equatable, Hashable {
+    var sort = "recent"
+    var query = ""
+    var countries: Set<String> = []
+    var materialGroupIDs: Set<String> = []
+    var yearFrom = ""
+    var yearTo = ""
+    var denomination = ""
+    var grade = ""
+    var unlinked = false
+    var sold = false
 }
 struct SyncChange: Decodable {
     let seq: String; let entityKind: String; let entityId: String; let itemId: String; let operation: String
@@ -371,6 +399,7 @@ struct LibrarySnapshot: Codable {
                     result.markets.removeValue(forKey: change.itemId)
                 case "photo": result.photos.removeValue(forKey: change.entityId)
                 case "valuation":
+                    result.items[change.itemId]?.selectedValuationRead = false
                     result.items[change.itemId]?.valuation = nil
                     result.items[change.itemId]?.valuationAvailability = nil
                 default: break
@@ -389,6 +418,16 @@ struct LibrarySnapshot: Codable {
                     }
                 case "photo": result.photos[change.entityId] = change.photo
                 case "valuation":
+                    result.items[change.itemId]?.selectedValuationRead = false
+                    if let valuation = change.valuation, valuation.amountMinor != nil,
+                       var coin = result.items[change.itemId] {
+                        coin.valuation = valuation
+                        coin.selectedValuationRead = true
+                        coin.valuationAvailability = valuation.valuationAvailability
+                        coin.forecast = valuation.forecast
+                        result.items[change.itemId] = coin
+                        break
+                    }
                     if let valuation = change.valuation, let forecast = valuation.forecast,
                        var coin = result.items[change.itemId] {
                         if forecast.isCurrent(version: coin.version) { coin.forecast = forecast }
@@ -429,7 +468,11 @@ struct LibrarySnapshot: Codable {
             if let projection = remote.denominationNormalization, projection.denominationPin == pin {
                 coin.denominationNormalization = projection
             }
-            if let valuation = remote.currentValuationAvailability { coin.valuationAvailability = valuation }
+            if remote.selectedValuationRead == true {
+                coin.selectedValuationRead = true
+                coin.valuation = remote.valuation
+                coin.valuationAvailability = remote.currentValuationAvailability
+            } else if let valuation = remote.currentValuationAvailability { coin.valuationAvailability = valuation }
             if let forecast = remote.forecast { coin.forecast = forecast }
             if let availability = remote.currentForecastAvailability { coin.forecastAvailability = availability }
             items[coin.id] = coin

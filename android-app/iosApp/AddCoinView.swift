@@ -316,7 +316,11 @@ enum AddCoinStep: Equatable {
         if let recognitionTask { await recognitionTask.value; return }
         guard images.count == 2, !busy, recognition == nil || recognition?.isAwaitingDecision == true else { return }
         // The request belongs to the saved draft, not to the lifetime of its screen.
-        let task = Task { await performIdentification() }
+        let task = Task {
+            guard let account = model.user?.id else { return }
+            let operation = DiagnosticOperation(account: account, id: saveID, localId: saveID)
+            await DiagnosticOperation.$current.withValue(operation) { await performIdentification() }
+        }
         recognitionTask = task
         await task.value
         recognitionTask = nil
@@ -339,8 +343,13 @@ enum AddCoinStep: Equatable {
                 try await retainCapture()
                 response = try await model.api.identify(images)
                 if let timing = await model.api.lastRecognitionTiming, let account = draftAccount {
-                    try? await model.disk.saveRecognitionTiming(timing, account: account)
+                    try? await model.disk.saveRecognitionTiming(timing, account: account, localID: saveID)
                 }
+            }
+            if let operation = DiagnosticOperation.current {
+                await model.disk.diagnostic(operation, response.recognitionError == nil ? "recognition_result" : "recognition_failed",
+                    stage: "recognition", sessionId: response.identificationSessionId, decisionId: response.decisionId,
+                    code: response.recognitionError?.code, details: ["awaitingDecision": .flag(response.isAwaitingDecision)])
             }
             guard response.identificationSessionId != nil else { throw NumiError.invalidResponse }
             guard !finished, draftAccount == model.user?.id, photoKeys == initialPhotoKeys else { return }
@@ -403,7 +412,7 @@ enum AddCoinStep: Equatable {
             }
             identificationFailed = true
             if let timing = await model.api.lastRecognitionTiming, let account = draftAccount {
-                try? await model.disk.saveRecognitionTiming(timing, account: account)
+                try? await model.disk.saveRecognitionTiming(timing, account: account, localID: saveID)
             }
             await persist()
             self.error = retainedCapture == nil ? error.localizedDescription : "Монета сохранена на устройстве. Можно повторить определение."

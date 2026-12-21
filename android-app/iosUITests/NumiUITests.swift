@@ -93,6 +93,55 @@ final class NumiUITests: XCTestCase {
         XCTAssertTrue(app.buttons["coin.catalog"].exists)
         attach(app, "Unlinked Malta coin with empty market")
     }
+    func testSavedEstimateStaysOnTheCardWithAtMostOneAction() {
+        let app = XCUIApplication()
+        for canRefresh in [false, true] {
+            app.launchArguments = ["-numi-ui-fixture", "-numi-single-estimate"]
+                + (canRefresh ? ["-numi-estimate-can-refresh"] : [])
+            app.launch()
+            let coin = app.buttons["coin.demo-1"]
+            XCTAssertTrue(coin.waitForExistence(timeout: 10))
+            coin.tap()
+            XCTAssertTrue(app.staticTexts["coin.title"].waitForExistence(timeout: 5))
+            let valuation = app.buttons.matching(identifier: "coin.market")
+            let amount = app.staticTexts["coin.amount"].firstMatch
+            let card = canRefresh ? valuation.firstMatch : amount
+            XCTAssertTrue(card.waitForExistence(timeout: 5))
+            for _ in 0..<3 where !card.isHittable { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(card.isHittable)
+            let displayed = amount.exists ? amount.label : nil
+            XCTAssertTrue((displayed ?? card.label).contains("6"))
+            XCTAssertFalse(app.staticTexts["Прогноз стоимости"].exists)
+            XCTAssertFalse(app.buttons["forecast.recalculate"].exists)
+            XCTAssertEqual(valuation.count, canRefresh ? 1 : 0)
+            attach(app, canRefresh ? "One estimate action" : "Saved estimate without an action")
+            if canRefresh {
+                valuation.firstMatch.tap()
+                let detailAmount = app.staticTexts["valuation.currentAmount"]
+                XCTAssertTrue(detailAmount.waitForExistence(timeout: 5))
+                if let displayed { XCTAssertEqual(detailAmount.label, displayed) }
+                else { XCTAssertTrue(detailAmount.label.contains("6")) }
+                XCTAssertEqual(app.buttons.matching(identifier: "valuation.refresh").count, 1)
+            }
+            app.terminate()
+        }
+    }
+    func testRefreshShowsTheSelectedAmountOnTheSameScreen() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-numi-ui-fixture", "-numi-valuation-starts-on-open"]
+        app.launch()
+        let coin = app.buttons["coin.demo-1"]
+        XCTAssertTrue(coin.waitForExistence(timeout: 10))
+        coin.tap()
+        let valuation = app.buttons["coin.market"]
+        XCTAssertTrue(waitUntilHittable(valuation), app.debugDescription)
+        valuation.tap()
+        XCTAssertFalse(app.staticTexts["valuation.currentAmount"].exists)
+        app.buttons["valuation.refresh"].tap()
+        let amount = app.staticTexts["valuation.currentAmount"]
+        XCTAssertTrue(amount.waitForExistence(timeout: 10), app.debugDescription)
+        XCTAssertTrue(amount.label.contains("250"))
+    }
     func testFirstPartyReferenceSavesUnlinkedCoinAndDoesNotPrefillItsYearMetalOrGrade() {
         let app = beginCapture(extra: ["-numi-first-party-reference"])
         acceptPhoto(app); acceptPhoto(app)
@@ -233,7 +282,7 @@ final class NumiUITests: XCTestCase {
         app.buttons["album.filters"].tap()
         let country = app.buttons["filters.choice.Россия"]
         XCTAssertTrue(country.waitForExistence(timeout: 5)); country.tap()
-        XCTAssertEqual(app.buttons["filters.apply"].label, "Показать 1 монету")
+        XCTAssertEqual(app.buttons["filters.apply"].label, "Показать монеты")
         let attachment = XCTAttachment(screenshot: app.screenshot()); attachment.name = "Collection filters"; attachment.lifetime = .keepAlways; add(attachment)
         app.buttons["filters.apply"].tap()
         XCTAssertTrue(app.buttons["coin.demo-1"].waitForExistence(timeout: 5)); XCTAssertFalse(app.buttons["coin.demo-2"].exists)
@@ -523,6 +572,80 @@ final class NumiUITests: XCTestCase {
         app.buttons["Открыть каталог"].tap()
         XCTAssertTrue(app.staticTexts["Россия"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertTrue(app.buttons["tab.catalog"].exists)
+    }
+    func testCatalogDetailAndMarketRetryOnTheSameScreen() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-numi-ui-fixture", "-numi-catalog-retry"]
+        app.launch()
+        app.buttons["tab.catalog"].tap()
+        let filters = app.buttons["Год и номинал"].firstMatch
+        XCTAssertTrue(waitUntilHittable(filters), app.debugDescription)
+        filters.tap()
+        XCTAssertTrue(app.textFields["Номинал"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Найти")).count, 1)
+        filters.tap()
+        let country = app.staticTexts["Россия"]
+        XCTAssertTrue(country.waitForExistence(timeout: 10))
+        country.tap()
+        let result = app.buttons["catalog.result.42"]
+        XCTAssertTrue(result.waitForExistence(timeout: 10))
+        result.tap()
+        let retry = app.buttons["catalog.retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Не удалось загрузить карточку."].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["catalog.loading"].exists)
+        retry.tap()
+        let market = app.buttons["Оценка и проходы"].firstMatch
+        XCTAssertTrue(waitUntilHittable(market), app.debugDescription)
+        market.tap()
+        XCTAssertTrue(retry.waitForExistence(timeout: 10))
+        XCTAssertTrue(app.staticTexts["Не удалось загрузить проходы."].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["catalog.loading"].exists)
+        retry.tap()
+        XCTAssertTrue(app.staticTexts["Монета на рынке"].waitForExistence(timeout: 10))
+        XCTAssertFalse(retry.exists)
+
+        app.terminate()
+        app.launchArguments = ["-numi-ui-fixture", "-numi-quality-required", "-numi-catalog-retry"]
+        app.launch()
+        let coin = app.buttons["coin.demo-1"]
+        XCTAssertTrue(coin.waitForExistence(timeout: 10))
+        coin.tap()
+        let linkedCatalog = app.buttons["coin.catalog"]
+        XCTAssertTrue(waitUntilHittable(linkedCatalog), app.debugDescription)
+        linkedCatalog.tap()
+        let linkedRetry = app.buttons["catalog.linked.retry"]
+        XCTAssertTrue(linkedRetry.waitForExistence(timeout: 10))
+        XCTAssertFalse(app.descendants(matching: .any)["catalog.linked.loading"].exists)
+        linkedRetry.tap()
+        XCTAssertTrue(app.staticTexts["Выпуск"].waitForExistence(timeout: 10))
+        XCTAssertFalse(linkedRetry.exists)
+    }
+    func testAccountDeletionShowsConsequencesBeforeConfirmation() {
+        let app = XCUIApplication()
+        app.launchArguments = ["-numi-ui-fixture", "-numi-deletion-warning"]
+        app.launch()
+        app.buttons["tab.profile"].tap()
+        let data = app.buttons["Данные коллекции"].firstMatch
+        XCTAssertTrue(waitUntilHittable(data), app.debugDescription)
+        data.tap()
+        let delete = app.buttons["Удалить аккаунт"].firstMatch
+        XCTAssertTrue(waitUntilHittable(delete), app.debugDescription)
+        delete.tap()
+        let warning = app.staticTexts["profile.delete.consequences"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        XCTAssertTrue(warning.label.contains("7 дней"))
+        XCTAssertTrue(warning.label.contains("коллекции и фотографий"))
+        let confirm = app.buttons["profile.data.confirm"]
+        XCTAssertFalse(confirm.isEnabled)
+        let password = app.secureTextFields["Пароль"]
+        password.tap()
+        password.typeText("wrong-password")
+        XCTAssertTrue(waitUntilHittable(confirm), app.debugDescription)
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["Неверный пароль."].waitForExistence(timeout: 5))
+        app.buttons["Закрыть"].tap()
+        XCTAssertTrue(app.staticTexts["Профиль"].exists)
     }
     func testCatalogStaysAtTopAcrossDirectoryResultsAndDetail() {
         let app = XCUIApplication(); app.launchArguments = ["-numi-ui-fixture"]; app.launch()

@@ -51,26 +51,12 @@ struct CoinDetailView: View {
                             } else { RecognitionReferenceView(candidate: candidate) }
                         }
                     }
-                    if let estimate = coin.currentValuationAvailability, estimate.showDetails {
-                    Button { showMarket = true } label: {
-                        HStack {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Оценка").font(Golos.label()).foregroundColor(Cabinet.muted)
-                                if model.calculatingCoinIDs.contains(coin.id) { ProgressView() }
-                                else if let amount = estimate.amountMinor, let currency = estimate.currency {
-                                    Text((estimate.isMetal ? "≥\u{00a0}" : "≈\u{00a0}") + Golos.wrappedAmount(money(amount, currency: currency)))
-                                        .font(Golos.heading(27)).fixedSize(horizontal: false, vertical: true)
-                                        .accessibilityIdentifier("coin.amount")
-                                    Text([estimate.isMetal ? "По стоимости металла" : "По продажам",
-                                          estimate.calculatedAt.map { String($0.prefix(10)) }].compactMap { $0 }.joined(separator: " · "))
-                                        .font(Golos.regular(12, relativeTo: .caption)).foregroundColor(Cabinet.muted)
-                                } else { Text(estimate.reason == "grade_required" ? "Уточнить сохранность" : "Узнать стоимость").font(.title3) }
-                            }
-                            Spacer(); Image(systemName: "chevron.right")
-                        }.padding(20).background(Cabinet.panel).cornerRadius(20)
-                    }.buttonStyle(.plain).accessibilityIdentifier("coin.market")
+                    if coin.currentValuationAvailability?.showDetails == true {
+                        Button { showMarket = true } label: { valuationPanel(coin, opensDetails: true) }
+                            .buttonStyle(.plain).accessibilityIdentifier("coin.market")
+                    } else {
+                        valuationPanel(coin, opensDetails: false)
                     }
-                    forecastPanel(coin)
                     characteristics(coin)
                     if let error = model.error { ErrorBanner(text: error) { model.error = nil } }
                     if let localError { ErrorBanner(text: localError) { self.localError = nil } }
@@ -114,7 +100,10 @@ struct CoinDetailView: View {
             }
             .sheet(isPresented: $editing) { if let coin { EditCoinView(model: model, coin: coin).sessionLoginOverlay(model: model) } }
             .sheet(isPresented: $selling) { if let coin { SaleCoinView(model: model, coin: coin).sessionLoginOverlay(model: model) } }
-            .fullScreenCover(isPresented: $showMarket) { MarketEvidenceView(model: model, coinID: coinID).sessionLoginOverlay(model: model) }
+            .fullScreenCover(isPresented: $showMarket) {
+                MarketEvidenceView(model: model, coinID: coinID)
+                    .sessionLoginOverlay(model: model)
+            }
             .fullScreenCover(isPresented: $showCatalog) { if let coin { LinkedCatalogView(model: model, coin: coin, yearReview: recognitionHint?.result.catalogDecision?.yearReview).sessionLoginOverlay(model: model) } }
             .fullScreenCover(isPresented: Binding(get: { photoIndex != nil }, set: { if !$0 { photoIndex = nil } })) {
                 PhotoPreview(model: model, coinID: coinID, index: photoIndex ?? 0)
@@ -127,38 +116,23 @@ struct CoinDetailView: View {
                 if busy { ProgressView().padding(24).background(Cabinet.panel).cornerRadius(18) }
             }
     }
-    @ViewBuilder private func forecastPanel(_ coin: Coin) -> some View {
-        let forecast: CollectionForecast? = coin.currentForecast.flatMap { value in
-            coin.currentValuationAvailability?.state == "market" && value.valuationId == coin.valuation?.id
-                ? nil : value
-        }
-        let canCalculateForecast = coin.currentForecastAvailability?.allowsCalculation == true
-        if forecast != nil || canCalculateForecast {
+    private func valuationPanel(_ coin: Coin, opensDetails: Bool) -> some View {
+        HStack {
             VStack(alignment: .leading, spacing: 6) {
-                Text("Прогноз стоимости").font(Golos.label()).foregroundColor(Cabinet.muted)
-                if let forecast = forecast {
-                    Text(Golos.wrappedAmount(money(forecast.medianMinor, currency: forecast.currency))).font(Golos.heading(27))
-                        .fixedSize(horizontal: false, vertical: true)
-                    Text(String(forecast.calculatedAt.prefix(10))).font(.caption).foregroundColor(Cabinet.muted)
-                }
-                if canCalculateForecast {
-                    if model.calculatingCoinIDs.contains(coin.id) {
-                        ProgressView()
-                    } else {
-                        Button(forecast == nil ? "Рассчитать прогноз" : "Пересчитать прогноз") {
-                            Task {
-                                localError = nil
-                                do { try await model.recalculateForecast(coin.id) }
-                                catch is CancellationError { }
-                                catch { localError = error.localizedDescription }
-                            }
-                        }
-                        .disabled(model.syncing)
-                        .accessibilityIdentifier("forecast.recalculate")
+                Text("Оценка").font(Golos.label()).foregroundColor(Cabinet.muted)
+                if model.calculatingCoinIDs.contains(coin.id) { ProgressView() }
+                else {
+                    Text(coin.selectedValuationText ?? "Не установлено")
+                        .font(Golos.heading(27)).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("coin.amount")
+                    if coin.selectedValuationText != nil, let date = coin.valuation?.summaryDate {
+                        Text(date).font(.caption).foregroundColor(Cabinet.muted)
                     }
                 }
-            }.frame(maxWidth: .infinity, alignment: .leading).cabinetPanel()
-        }
+            }
+            Spacer()
+            if opensDetails { Image(systemName: "chevron.right") }
+        }.padding(20).background(Cabinet.panel).cornerRadius(20)
     }
 
     private func photos(_ coin: Coin) -> some View {
@@ -293,38 +267,28 @@ struct MarketEvidenceView: View {
                                 .accessibilityIdentifier("valuation.saveQuality")
                         }.cabinetPanel()
                     }
-                    if let coin, let estimate = coin.currentValuationAvailability,
-                       let amount = estimate.amountMinor, let currency = estimate.currency {
+                    if let coin, let value = coin.valuation, let text = coin.selectedValuationText {
                         VStack(alignment: .leading, spacing: 8) {
                             Text("Оценка").foregroundColor(Cabinet.muted)
-                            Text((estimate.isMetal ? "≥ " : "≈ ") + money(amount, currency: currency)).font(.system(size: 34, design: .serif))
-                            if let details = coin.valuation, let snapshot = estimate.snapshotId,
-                               details.basis?.marketSnapshotId == snapshot, details.rangeAvailable == true, !estimate.isMetal,
-                               let low = details.lowMinor, let high = details.highMinor, low > 0, high > low {
-                                Text(money(low, currency: currency) + " – " + money(high, currency: currency)).foregroundColor(Cabinet.muted)
+                            Text(text).font(Golos.heading(27)).fixedSize(horizontal: false, vertical: true)
+                                .accessibilityIdentifier("valuation.currentAmount")
+                            if value.rangeAvailable == true, let currency = value.currency,
+                               let low = value.lowMinor, let high = value.highMinor, low > 0, high > low {
+                                Text(money(low, currency: currency) + " – " + money(high, currency: currency))
+                                    .foregroundColor(Cabinet.muted)
                             }
-                            Text([estimate.isMetal ? "По стоимости металла" : "По продажам",
-                                  estimate.calculatedAt.map { String($0.prefix(10)) }].compactMap { $0 }.joined(separator: " · "))
-                                .font(.caption).foregroundColor(Cabinet.muted)
+                            if let date = value.summaryDate { Text(date).font(.caption).foregroundColor(Cabinet.muted) }
                         }.cabinetPanel()
-                    } else if coin?.valuation?.status == "insufficient_data",
-                              coin?.currentValuationAvailability?.reason != "grade_required" {
-                        Text("Оценки нет.").foregroundColor(Cabinet.muted)
+                    } else if coin?.currentValuationAvailability?.reason != "grade_required" {
+                        Text("Не установлено").foregroundColor(Cabinet.muted)
                     }
-                    if coin?.currentValuationAvailability?.canRecalculate == true {
-                    Button {
-                        Task {
-                            calculating = true; calculationError = nil
-                            do { try await model.recalculateCoin(coinID) }
-                            catch { calculationError = error.localizedDescription }
-                            calculating = false
+                    if calculating || model.calculatingCoinIDs.contains(coinID) {
+                        ProgressView("Оцениваем монету…")
+                    } else if let estimate = coin?.currentValuationAvailability,
+                              estimate.canRecalculate, estimate.reason != "grade_required" {
+                        Button("Обновить оценку") {
+                            Task { await calculate() }
                         }
-                    } label: {
-                        HStack {
-                            if calculating { ProgressView() }
-                            Text("Обновить оценку")
-                        }
-                    }.disabled(calculating || model.calculatingCoinIDs.contains(coinID))
                         .accessibilityIdentifier("valuation.refresh")
                     }
                     if let calculationError { Text(calculationError).foregroundColor(.orange) }
@@ -343,6 +307,15 @@ struct MarketEvidenceView: View {
             }.background(Cabinet.background.ignoresSafeArea()).navigationTitle("Оценка и проходы")
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() } } }
         }.navigationViewStyle(.stack).preferredColorScheme(.dark).tint(Cabinet.copper)
+    }
+    private func calculate() async {
+        guard !calculating else { return }
+        calculating = true
+        calculationError = nil
+        defer { calculating = false }
+        do { try await model.recalculateCoin(coinID) }
+        catch is CancellationError { }
+        catch { calculationError = error.localizedDescription }
     }
 }
 struct DetailRow: View {

@@ -102,13 +102,19 @@ struct CollectionScreen: View {
     let addDraftExists: Bool
     let resumeDraft: () -> Void
     @State private var showingFilters = false
-    @State private var denominationMatches: DenominationMatches?
-    @State private var denominationRetry = 0
-    private var denominationQuery: String { state.denomination.trimmingCharacters(in: .whitespacesAndNewlines) }
-    private var filtered: [Coin] { filterCollection(model.coins, state: state, denominationMatches: denominationMatches?.saved) }
-    private var shelfCount: Int { model.coins.filter { state.showSold ? $0.status == "sold" : $0.isInCollection }.count }
+    @State private var page: CollectionProjectionPage?
+    @State private var pageSelection: CollectionSelection?
+    @State private var loadError = false
+    @State private var retry = 0
+    private var visiblePage: CollectionProjectionPage? { pageSelection == state.selection ? page : nil }
+    private var filtered: [Coin] {
+        #if DEBUG
+        if model.hasLocalUIFixtures { return filterCollection(model.coins, state: state) }
+        #endif
+        return visiblePage?.items ?? []
+    }
     private var selectedMaterialLabels: [String] {
-        let labels = Dictionary(collectionMaterialGroups(model.coins).values.map { ($0.id, $0.label) },
+        let labels = Dictionary((visiblePage?.materialGroups ?? []).map { ($0.id, $0.label) },
             uniquingKeysWith: { first, _ in first })
         return state.metals.map { labels[$0] ?? ($0.contains(":") ? "Материал" : $0) }.sorted()
     }
@@ -119,7 +125,11 @@ struct CollectionScreen: View {
                 VStack(alignment: .leading, spacing: 18) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(state.showSold ? "Проданные" : "Коллекция").font(Golos.heading(38, relativeTo: .largeTitle)).lineLimit(1).minimumScaleFactor(0.65)
-                        Spacer(); Text(state.filterCount > 0 || !state.query.isEmpty ? "\(filtered.count) из \(shelfCount)" : collectionCountLabel(filtered.count)).font(Golos.label()).foregroundColor(Cabinet.muted).accessibilityIdentifier("album.count")
+                        Spacer()
+                        if visiblePage != nil || model.hasLocalUIFixtures {
+                            Text(collectionCountLabel(filtered.count)).font(Golos.label()).foregroundColor(Cabinet.muted)
+                                .accessibilityIdentifier("album.count")
+                        }
                     }
                     if addDraftExists {
                         Button(action: resumeDraft) {
@@ -150,16 +160,13 @@ struct CollectionScreen: View {
                     }
                     if model.syncing { ProgressView(model.progress).frame(maxWidth: .infinity, alignment: .leading) }
                     if let error = model.error { ErrorBanner(text: error) { model.error = nil } }
-                    if !denominationQuery.isEmpty && denominationMatches == nil {
+                    if loadError {
+                        Text("Не удалось открыть коллекцию.").foregroundColor(Cabinet.muted)
+                        Button("Повторить") { retry += 1 }
+                    } else if visiblePage == nil && !model.hasLocalUIFixtures && !model.syncing {
                         ProgressView().frame(maxWidth: .infinity)
-                    } else if !denominationQuery.isEmpty && denominationMatches?.saved == nil {
-                        Text("Не удалось загрузить результаты поиска по номиналу.").foregroundColor(Cabinet.muted)
-                        Button("Повторить") { denominationRetry += 1 }
-                    } else {
-                    if !denominationQuery.isEmpty && denominationMatches?.cached == true {
-                        Text("Сохранённые результаты поиска.").foregroundColor(Cabinet.muted)
                     }
-                    if filtered.isEmpty {
+                    if filtered.isEmpty && (visiblePage != nil || model.hasLocalUIFixtures) {
                         VStack(spacing: 14) {
                             Image(systemName: "square.grid.2x2").font(.largeTitle).foregroundColor(Cabinet.copper)
                             Text(state.query.isEmpty && state.filterCount == 0 ? "В этом разделе пока нет монет." : "Монеты не найдены.")
@@ -171,7 +178,6 @@ struct CollectionScreen: View {
                             ForEach(filtered) { coin in coinTile(coin).id(coin.id) }
                         }
                     }
-                    }
                 }.padding(.horizontal, 20).padding(.top, 18).padding(.bottom, 24).frame(maxWidth: 760)
             }.background(
                 NavigationLink(isActive: Binding(get: { openedCardID != nil }, set: { if !$0 { openedCardID = nil } })) {
@@ -182,13 +188,33 @@ struct CollectionScreen: View {
                 .onChange(of: state.query) { _ in state.anchorID = nil }
             }
         }.navigationViewStyle(.stack).font(Golos.regular())
-            .task(id: [denominationQuery, String(model.syncing), String(denominationRetry)]) {
-                denominationMatches = nil
-                guard !denominationQuery.isEmpty, !model.syncing else { return }
-                let result = await model.searchCollectionDenomination(denominationQuery)
-                if !Task.isCancelled { denominationMatches = result }
+            .task(id: CollectionLoadKey(selection: state.selection, syncedAt: model.library.syncedAt,
+                                        valuationRevision: model.collectionValuationRevision, retry: retry)) {
+                #if DEBUG
+                if model.hasLocalUIFixtures { return }
+                #endif
+                loadError = false
+                let expected = state.selection
+                do {
+                    if !expected.query.isEmpty { try await Task.sleep(nanoseconds: 250_000_000) }
+                    let result = try await model.browseCollection(expected)
+                    try Task.checkCancellation()
+                    guard state.selection == expected else { return }
+                    page = result
+                    pageSelection = expected
+                } catch is CancellationError { }
+                catch { if state.selection == expected { loadError = true } }
             }
-            .sheet(isPresented: $showingFilters) { CollectionFilterSheet(coins: model.coins, state: state) { state = $0 } }
+            .sheet(isPresented: $showingFilters) {
+                CollectionFilterSheet(coins: model.hasLocalUIFixtures ? model.coins : [], state: state,
+                    countryOptions: visiblePage?.countryOptions, materialOptions: visiblePage?.materialGroups) { state = $0 }
+            }
+    }
+    private struct CollectionLoadKey: Hashable {
+        let selection: CollectionSelection
+        let syncedAt: Date?
+        let valuationRevision: Int
+        let retry: Int
     }
     private func coinTile(_ coin: Coin) -> some View {
         NavigationLink(destination: CoinDetailView(model: model, coinID: coin.id)) {
@@ -204,15 +230,9 @@ struct CollectionScreen: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(coin.title).font(Golos.heading(16, relativeTo: .headline)).foregroundColor(Cabinet.ivory).lineLimit(2)
                     Text(coin.caption).font(Golos.regular(12, relativeTo: .caption)).foregroundColor(Cabinet.muted)
-                    if let valuation = coin.currentValuationAvailability, let amount = valuation.amountMinor, let currency = valuation.currency {
-                        Text((valuation.isMetal ? "≥\u{00a0}" : "≈\u{00a0}") + Golos.wrappedAmount(money(amount, currency: currency)))
-                            .font(Golos.heading(15, relativeTo: .subheadline)).fixedSize(horizontal: false, vertical: true)
-                            .foregroundColor(Cabinet.copper)
-                    } else if let forecast = coin.currentForecast {
-                        Text("Прогноз \(Golos.wrappedAmount(money(forecast.medianMinor, currency: forecast.currency)))")
-                            .font(Golos.heading(15, relativeTo: .subheadline)).fixedSize(horizontal: false, vertical: true)
-                            .foregroundColor(Cabinet.copper)
-                    }
+                    Text(coin.selectedValuationText ?? "Не установлено")
+                        .font(Golos.heading(15, relativeTo: .subheadline)).fixedSize(horizontal: false, vertical: true)
+                        .foregroundColor(coin.selectedValuationText == nil ? Cabinet.muted : Cabinet.copper)
                 }
                 Spacer(); Image(systemName: "chevron.right").foregroundColor(Cabinet.muted)
             }.padding(10).background(Cabinet.panel).cornerRadius(16)
@@ -241,16 +261,6 @@ struct OverviewScreen: View {
                                 .accessibilityIdentifier("overview.current.total")
                         }
                         Text("Учтено \(total.coveredCount) из \(total.eligibleCount) монет")
-                            .font(.caption).foregroundColor(Cabinet.muted)
-                    } else if let valuation = model.collectionSummary {
-                        Text("Оценка коллекции").foregroundColor(Cabinet.muted)
-                        if valuation.coveredCount > 0 {
-                            Text(money(valuation.totalMinor, currency: valuation.currency)).font(.system(size: 32, design: .serif))
-                                .accessibilityIdentifier("overview.current.total")
-                        }
-                        Text("Оценены \(valuation.coveredCount) из \(valuation.eligibleCount) монет")
-                            .font(.caption).foregroundColor(Cabinet.muted)
-                        Text("На \(valuation.asOf.prefix(10))")
                             .font(.caption).foregroundColor(Cabinet.muted)
                     }
                     Button {
@@ -352,7 +362,7 @@ struct ProfileScreen: View {
                         VStack(spacing: 0) {
                             NumiActionRow(title: "Экспорт коллекции", detail: "Таблицы CSV и фотографии") { action = .export }
                             Divider()
-                            Button("Удалить аккаунт", role: .destructive) { action = .delete }
+                            Button("Удалить аккаунт", role: .destructive) { model.error = nil; action = .delete }
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 16)
                         }.padding(.top, 8)
                     }.cabinetPanel()
@@ -369,7 +379,7 @@ struct ProfileScreen: View {
             }.padding(20).frame(maxWidth: 680, alignment: .leading)
         }.frame(maxWidth: .infinity).background(Cabinet.background.ignoresSafeArea())
             .sheet(item: $action) { selected in
-                ProfilePasswordSheet(action: selected, busy: model.dataBusy) { password in
+                ProfilePasswordSheet(action: selected, busy: model.dataBusy, error: model.error) { password in
                     switch selected {
                     case .export:
                         await model.exportCollection(password: password)
@@ -394,22 +404,30 @@ private enum ProfileDataAction: String, Identifiable {
 private struct ProfilePasswordSheet: View {
     let action: ProfileDataAction
     let busy: Bool
+    let error: String?
     let submit: (String) async -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
     var body: some View {
         NavigationView {
-            VStack(alignment: .leading, spacing: 20) {
-                SecureField("Пароль", text: $password).textContentType(.password).cabinetPanel()
-                Button {
-                    Task { await submit(password) }
-                } label: {
-                    Text(action == .export ? "Подготовить архив" : "Удалить аккаунт")
-                        .fontWeight(.semibold).frame(maxWidth: .infinity).padding(16)
-                }.background(action == .delete ? Color.red.opacity(0.86) : Cabinet.copper)
-                    .foregroundColor(Cabinet.background).cornerRadius(16).disabled(password.isEmpty || busy)
-                Spacer()
-            }.padding(22).background(Cabinet.background.ignoresSafeArea())
+            ScrollView {
+                VStack(alignment: .leading, spacing: 20) {
+                    if action == .delete {
+                        Text("Вход будет отключён сразу. Через 7 дней начнётся удаление коллекции и фотографий. Восстановить удалённые данные не получится.")
+                            .accessibilityIdentifier("profile.delete.consequences")
+                    }
+                    SecureField("Пароль", text: $password).textContentType(.password).cabinetPanel()
+                    Button {
+                        Task { await submit(password) }
+                    } label: {
+                        Text(action == .export ? "Подготовить архив" : "Удалить аккаунт")
+                            .fontWeight(.semibold).frame(maxWidth: .infinity).padding(16)
+                    }.background(action == .delete ? Color.red.opacity(0.86) : Cabinet.copper)
+                        .foregroundColor(Cabinet.background).cornerRadius(16).disabled(password.isEmpty || busy)
+                        .accessibilityIdentifier("profile.data.confirm")
+                    if let error, action == .delete { Text(error).foregroundColor(.orange) }
+                }.frame(maxWidth: 520, alignment: .leading).padding(22)
+            }.frame(maxWidth: .infinity).background(Cabinet.background.ignoresSafeArea())
                 .navigationTitle(action == .export ? "Экспорт коллекции" : "Удаление аккаунта")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Закрыть") { dismiss() }.disabled(busy) } }

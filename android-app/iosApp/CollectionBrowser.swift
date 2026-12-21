@@ -34,6 +34,22 @@ struct CollectionBrowserState: Codable, Equatable {
         countries.count + metals.count + [!yearFrom.isEmpty || !yearTo.isEmpty,
             !denomination.isEmpty, !grade.isEmpty, unlinked].filter { $0 }.count
     }
+    var selection: CollectionSelection {
+        let key: String
+        switch sort {
+        case .recent: key = "recent"
+        case .oldest: key = "oldest"
+        case .year: key = "year-desc"
+        case .yearAscending: key = "year"
+        case .value: key = "value"
+        case .valueAscending: key = "value-asc"
+        case .title: key = "name"
+        }
+        func clean(_ value: String) -> String { value.trimmingCharacters(in: .whitespacesAndNewlines) }
+        return CollectionSelection(sort: key, query: clean(query), countries: countries, materialGroupIDs: metals,
+            yearFrom: clean(yearFrom), yearTo: clean(yearTo), denomination: clean(denomination), grade: clean(grade),
+            unlinked: unlinked, sold: showSold)
+    }
     mutating func clearFilters() {
         countries = []; metals = []; yearFrom = ""; yearTo = ""; denomination = ""; grade = ""; unlinked = false
         anchorID = nil
@@ -158,19 +174,25 @@ func filterCollection(_ coins: [Coin], state: CollectionBrowserState,
 struct CollectionFilterSheet: View {
     let coins: [Coin]
     let apply: (CollectionBrowserState) -> Void
+    let countryOptions: [String]?
+    let materialOptions: [CollectionMaterialOption]?
     @Environment(\.dismiss) private var dismiss
     @State private var draft: CollectionBrowserState
-    init(coins: [Coin], state: CollectionBrowserState, apply: @escaping (CollectionBrowserState) -> Void) {
+    init(coins: [Coin], state: CollectionBrowserState, countryOptions: [String]? = nil,
+         materialOptions: [CollectionMaterialOption]? = nil, apply: @escaping (CollectionBrowserState) -> Void) {
         self.coins = coins; self.apply = apply; _draft = State(initialValue: state)
+        self.countryOptions = countryOptions; self.materialOptions = materialOptions
     }
     var body: some View {
-        let materialGroups = collectionMaterialGroups(coins).values
-        let labels = Dictionary(materialGroups.map { ($0.id, $0.label) }, uniquingKeysWith: { first, _ in first })
+        let materialLabels = materialOptions?.map { ($0.id, $0.label) } ??
+            collectionMaterialGroups(coins).values.map { ($0.id, $0.label) }
+        let labels = Dictionary(materialLabels, uniquingKeysWith: { first, _ in first })
         return NavigationView {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     Picker("Монеты", selection: $draft.showSold) { Text("Коллекция").tag(false); Text("Проданные").tag(true) }.pickerStyle(.segmented)
-                    choices("Страны", values: Set(coins.compactMap { collectionCountry($0.country) }).sorted(), selected: $draft.countries)
+                    choices("Страны", values: countryOptions ?? Set(coins.compactMap { collectionCountry($0.country) }).sorted(),
+                        selected: $draft.countries)
                     choices("Материалы", values: labels.keys.sorted { (labels[$0] ?? $0) < (labels[$1] ?? $1) },
                         labels: labels, selected: $draft.metals)
                     VStack(alignment: .leading, spacing: 12) {
@@ -198,9 +220,7 @@ struct CollectionFilterSheet: View {
                     Button {
                         draft.anchorID = nil; apply(draft); dismiss()
                     } label: {
-                        Text(draft.denomination.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                             ? "Показать \(collectionCountLabel(filterCollection(coins, state: draft).count, accusative: true))"
-                             : "Показать монеты").frame(maxWidth: .infinity).padding(18)
+                        Text("Показать монеты").frame(maxWidth: .infinity).padding(18)
                     }
                         .background(Cabinet.copper).foregroundColor(Cabinet.background).cornerRadius(18)
                         .accessibilityIdentifier("filters.apply").padding(16).background(Cabinet.background)

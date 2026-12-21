@@ -171,6 +171,7 @@ struct LinkedCatalogView: View {
     @State private var detail: CatalogDetail?
     @State private var error: String?
     @State private var searching = false
+    @State private var loadAttempt = 0
     var body: some View {
         Group {
             if coin.typeId == nil { searchView }
@@ -196,8 +197,14 @@ struct LinkedCatalogView: View {
                                     NumiFact(label: "Гурт", value: detail.edge)
                                     NumiFact(label: "Краузе (KM)", value: detail.kmNumber)
                                 }.cabinetPanel()
-                            } else if let error { Text(error).foregroundColor(.orange) }
-                            else { ProgressView().frame(maxWidth: .infinity) }
+                            } else if let error {
+                                Text(error).foregroundColor(.orange)
+                                Button("Повторить") { self.error = nil; loadAttempt += 1 }
+                                    .accessibilityIdentifier("catalog.linked.retry")
+                            } else {
+                                ProgressView().frame(maxWidth: .infinity)
+                                    .accessibilityIdentifier("catalog.linked.loading")
+                            }
                             Button("Изменить определение") { searching = true }
                                 .frame(maxWidth: .infinity).padding(15).background(Cabinet.panel).cornerRadius(16)
                                 .accessibilityIdentifier("catalog.change")
@@ -207,10 +214,14 @@ struct LinkedCatalogView: View {
                         .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Назад") { dismiss() } } }
                 }.navigationViewStyle(.stack)
                     .fullScreenCover(isPresented: $searching) { searchView.sessionLoginOverlay(model: model) }
-                    .task {
-                        guard let id = coin.typeId else { return }
-                        do { detail = try await model.api.catalogDetail(id) }
-                        catch { self.error = "Не удалось загрузить карточку." }
+                    .task(id: loadAttempt) {
+                        guard let id = coin.typeId, detail == nil else { return }
+                        do {
+                            let result = try await model.api.catalogDetail(id)
+                            if !Task.isCancelled { detail = result }
+                        } catch {
+                            if !Task.isCancelled { self.error = "Не удалось загрузить карточку." }
+                        }
                     }
             }
         }.preferredColorScheme(.dark).tint(Cabinet.copper)

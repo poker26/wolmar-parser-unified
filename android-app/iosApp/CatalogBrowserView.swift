@@ -39,19 +39,6 @@ import UIKit
             page = result
         } catch { self.error = "Не удалось загрузить каталог. Повторите запрос." }
     }
-    func open(_ id: Int64) async {
-        selectedID = id; error = nil
-        guard details[id] == nil else { return }
-        loading = true; defer { loading = false }
-        do { details[id] = try await app.api.catalogDetail(id) }
-        catch { self.error = "Не удалось загрузить карточку." }
-    }
-    func loadMarket(_ id: Int64) async {
-        guard markets[id] == nil, !loading else { return }
-        loading = true; error = nil; defer { loading = false }
-        do { markets[id] = try await app.api.catalogMarket(id) }
-        catch { self.error = "Не удалось загрузить проходы." }
-    }
     func resetToCountries() {
         country = nil; page = nil; year = ""; denomination = ""; error = nil
     }
@@ -66,6 +53,7 @@ struct CatalogBrowserView: View {
                 Cabinet.background.ignoresSafeArea()
                 if let id = browser.selectedID {
                     CatalogBrowseDetailView(browser: browser, id: id)
+                        .id(id)
                         .frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
                 } else {
                     directory.frame(width: geometry.size.width, height: geometry.size.height, alignment: .top)
@@ -87,6 +75,7 @@ struct CatalogBrowserView: View {
                         TextField("Название или сюжет", text: $browser.query).submitLabel(.search)
                             .onSubmit { Task { await browser.search() } }
                         Button { Task { await browser.search() } } label: { Image(systemName: "magnifyingglass").font(.title2) }
+                            .accessibilityLabel("Найти").disabled(browser.loading)
                             .accessibilityIdentifier("catalog.find")
                     }.padding(15).overlay(RoundedRectangle(cornerRadius: 16).stroke(Cabinet.muted.opacity(0.35)))
                     if let country = browser.country { Text(country.name).font(Golos.heading(31)) }
@@ -94,8 +83,8 @@ struct CatalogBrowserView: View {
                         HStack {
                             TextField("Год", text: $browser.year).keyboardType(.numberPad)
                             Divider(); TextField("Номинал", text: $browser.denomination)
+                                .submitLabel(.search).onSubmit { Task { await browser.search() } }
                         }.padding(14).background(Cabinet.panel).cornerRadius(14)
-                        Button("Найти") { Task { await browser.search() } }.padding(.top, 8)
                     }.tint(Cabinet.copper)
                     if browser.loading { ProgressView().frame(maxWidth: .infinity) }
                     if let error = browser.error { ErrorBanner(text: error) { browser.error = nil } }
@@ -107,7 +96,7 @@ struct CatalogBrowserView: View {
                                     CatalogCandidateImage(api: browser.app.api, candidates: candidates, height: 88)
                                         .frame(width: 88)
                                 }
-                                Button { Task { await browser.open(type.id) } } label: {
+                                Button { browser.selectedID = type.id } label: {
                                     HStack {
                                         VStack(alignment: .leading, spacing: 6) {
                                             Text(type.name).font(Golos.heading(17, relativeTo: .headline))
@@ -160,34 +149,48 @@ struct CatalogBrowseDetailView: View {
     @State private var showIssues = false
     @State private var saving = false
     @State private var saved = false
+    @State private var loadError: String?
+    @State private var saveError: String?
+    @State private var loadAttempt = 0
+    @State private var marketLoaded = false
     private var detail: CatalogDetail? { browser.details[id] }
     var body: some View {
         GeometryReader { viewport in
         VStack(spacing: 0) {
             HStack {
-                Button { if showMarket { showMarket = false } else { browser.selectedID = nil } } label: { Image(systemName: "chevron.left") }
+                Button {
+                    loadError = nil
+                    if showMarket { showMarket = false } else { browser.selectedID = nil }
+                } label: { Image(systemName: "chevron.left") }
                 Spacer(); Text(showMarket ? "Оценка и проходы" : "Монета").font(Golos.heading(17, relativeTo: .headline)).accessibilityIdentifier("catalog.detail.header"); Spacer(); Color.clear.frame(width: 20)
             }.padding(.horizontal, 20).frame(height: 58)
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
-                    if let error = browser.error { ErrorBanner(text: error) { browser.error = nil } }
-                    if showMarket {
+                    if let loadError {
+                        Text(loadError).foregroundColor(.orange)
+                        Button("Повторить") { self.loadError = nil; loadAttempt += 1 }
+                            .accessibilityIdentifier("catalog.retry")
+                    } else if showMarket {
                         if let market = browser.markets[id] { MarketCard(market: market) }
-                        else { ProgressView().frame(maxWidth: .infinity).task { await browser.loadMarket(id) } }
+                        else if marketLoaded {
+                            Text("Данных о продажах и предложениях пока нет.").foregroundColor(Cabinet.muted)
+                        }
+                        else { ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("catalog.loading") }
                     } else if let detail {
                         CatalogCandidateGallery(api: browser.app.api, candidates: detail.type.photoCandidates ?? [])
                         Text(detail.type.name).font(Golos.heading(31)).fixedSize(horizontal: false, vertical: true)
                         let count = owned(detail.type)
                         if count > 0 { Text("В коллекции: \(count)").foregroundColor(Cabinet.copper) }
                         Button(saved ? "Добавлено" : count == 0 ? "Добавить в коллекцию" : "Добавить ещё экземпляр") {
-                            saving = true
+                            saving = true; saveError = nil
                             Task {
                                 do { try await browser.app.addCatalog(detail, issue: issue); saved = true }
-                                catch { browser.error = error.localizedDescription }
+                                catch { saveError = error.localizedDescription }
                                 saving = false
                             }
                         }.disabled(saving || saved).frame(maxWidth: .infinity).padding(16).background(Cabinet.copper).foregroundColor(Cabinet.background).cornerRadius(16)
-                        NumiActionRow(title: "Оценка и проходы") { showMarket = true; Task { await browser.loadMarket(id) } }
+                        if let saveError { ErrorBanner(text: saveError) { self.saveError = nil } }
+                        NumiActionRow(title: "Оценка и проходы") { showMarket = true }
                         facts(detail)
                         if !detail.issues.isEmpty {
                             NumiActionRow(title: "Выпуски и разновидности", detail: issueCaption) { showIssues.toggle() }
@@ -197,11 +200,28 @@ struct CatalogBrowseDetailView: View {
                                 }.buttonStyle(.plain)
                             } }
                         }
-                    } else { ProgressView().frame(maxWidth: .infinity) }
+                    } else { ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("catalog.loading") }
                 }.padding(20).padding(.bottom, 20).frame(maxWidth: 760)
             }.frame(width: viewport.size.width, height: max(0, viewport.size.height - 58), alignment: .top)
         }.frame(width: viewport.size.width, height: viewport.size.height, alignment: .top)
-            .task { if detail == nil { await browser.open(id) } }
+            .task(id: "\(id):\(showMarket):\(loadAttempt)") { await loadDisplayedContent(market: showMarket) }
+        }
+    }
+    private func loadDisplayedContent(market: Bool) async {
+        do {
+            if market, browser.markets[id] == nil, !marketLoaded {
+                let result = try await browser.app.api.catalogMarket(id)
+                if !Task.isCancelled {
+                    browser.markets[id] = result
+                    marketLoaded = true
+                }
+            } else if !market, detail == nil {
+                let result = try await browser.app.api.catalogDetail(id)
+                if !Task.isCancelled { browser.details[id] = result }
+            }
+        } catch {
+            guard !Task.isCancelled else { return }
+            loadError = market ? "Не удалось загрузить проходы." : "Не удалось загрузить карточку."
         }
     }
     private var issue: CatalogIssue? { detail?.issues.first { $0.id == selectedIssue } }
@@ -246,7 +266,7 @@ struct CatalogCandidateGallery: View {
         }
         if !sides.isEmpty {
             TabView {
-                ForEach(sides, id: \.self) { side in
+                ForEach(sides.filter { $0 == "reverse" } + sides.filter { $0 != "reverse" }, id: \.self) { side in
                     CatalogCandidateImage(api: api, candidates: candidates.filter { $0.side == side }, height: 260)
                         .padding(.bottom, 20)
                 }
@@ -274,7 +294,9 @@ struct CatalogCandidateImage: View {
             }
         }.task(id: candidates) {
             image = nil; displayed = nil
-            if let (candidate, decoded) = await loadCatalogPhoto(candidates, load: { address in
+            let reverse = candidates.filter { $0.side == "reverse" }
+            let alternatives = candidates.filter { $0.side != "reverse" }
+            if let (candidate, decoded) = await loadCatalogPhoto(reverse + alternatives, load: { address in
                 guard let data = try? await api.imageData(address) else { return nil as UIImage? }
                 return UIImage(data: data)
             }), !Task.isCancelled {

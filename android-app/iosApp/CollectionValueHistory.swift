@@ -37,7 +37,7 @@ struct CollectionSummary: Decodable {
         if let primaryValuationSummary, primaryValuationSummary.contract == "numi-collection-primary-valuation-v1" {
             return primaryValuationSummary
         }
-        return valuation?.total
+        return nil
     }
 }
 

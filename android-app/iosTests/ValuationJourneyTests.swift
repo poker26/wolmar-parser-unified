@@ -11,24 +11,22 @@ final class ValuationJourneyTests: XCTestCase {
         let saved = try await env.disk.load(account: "valuation")
         XCTAssertNil(saved.items["coin"]?.valuation)
     }
-    @MainActor func testForecastRecalculatesWithoutConfirmedAvailabilityAndPreservesLastResultOnFailure() async throws {
+    @MainActor func testRefreshUsesSelectedAmountAndReusesKeyAfterLostResponse() async throws {
         let env = try await environment(linked: true, hasCachedAvailability: false)
         defer { try? env.vault.clear(); try? FileManager.default.removeItem(at: env.root) }
-        ValuationProtocol.forecastEnabled = true
         await env.model.refreshCoinValuationAvailability("coin")
-        XCTAssertEqual(env.model.coins.first?.currentForecastAvailability?.allowsCalculation, true)
-        XCTAssertEqual(env.model.coins.first?.currentValuationAvailability?.canRecalculate, false)
-        try await env.model.recalculateForecast("coin")
-        XCTAssertEqual(env.model.coins.first?.currentForecast?.medianMinor, 12345)
-        XCTAssertNil(env.model.coins.first?.valuation)
-        XCTAssertEqual(ValuationProtocol.calculations, 1)
         ValuationProtocol.fail = true
         do {
-            try await env.model.recalculateForecast("coin")
+            try await env.model.recalculateCoin("coin")
             XCTFail("The transport error must be surfaced")
         } catch { }
+        ValuationProtocol.fail = false
+        try await env.model.recalculateCoin("coin")
         let saved = try await env.disk.load(account: "valuation")
-        XCTAssertEqual(saved.items["coin"]?.currentForecast?.medianMinor, 12345)
+        XCTAssertEqual(saved.items["coin"]?.valuation?.amountMinor, 17000)
+        XCTAssertEqual(saved.items["coin"]?.valuation?.id, "v")
+        XCTAssertEqual(ValuationProtocol.keys.count, 2)
+        XCTAssertEqual(Set(ValuationProtocol.keys).count, 1)
     }
     func testEmptyMarketAndFailedAttemptCannotOpenUnlinkedValuation() throws {
         var coin = Coin(id: "coin", version: 1, status: "active")
@@ -90,14 +88,15 @@ final class ValuationJourneyTests: XCTestCase {
         ValuationProtocol.qualityRequired = true
         env.model.setCaptureActive(false)
         await env.model.recoverMissingValuations()
-        await wait { env.model.coins.first?.valuation?.requiresQuality == true }
+        await wait { env.model.coins.first?.currentValuationAvailability?.reason == "grade_required" }
         XCTAssertNil(env.model.coins.first?.valuation?.amount)
         XCTAssertNil(env.model.coins.first?.gradeCode)
         let count = ValuationProtocol.calculations
         await env.model.recoverMissingValuations()
         XCTAssertEqual(ValuationProtocol.calculations, count)
         let saved = try await env.disk.load(account: "valuation")
-        XCTAssertTrue(saved.items["coin"]?.valuation?.requiresQuality == true)
+        XCTAssertNil(saved.items["coin"]?.valuation)
+        XCTAssertEqual(saved.items["coin"]?.currentValuationAvailability?.reason, "grade_required")
     }
     @MainActor private func wait(_ condition: () -> Bool) async {
         let deadline = Date().addingTimeInterval(10)
@@ -182,11 +181,25 @@ final class ValuationJourneyTests: XCTestCase {
         XCTAssertEqual(snapshot.items["coin"]?.currentValuationAvailability?.valuationId, "metal-current")
         XCTAssertNil(snapshot.items["coin"]?.currentValuationAvailability?.snapshotId)
         XCTAssertEqual(snapshot.items["coin"]?.currentForecast?.valuationId, "forecast")
+
+        var server = coin
+        server.selectedValuationRead = true
+        server.valuation = CoinValuation(id: "selected", currency: "RUB", status: "ready", amountMinor: 673200)
+        snapshot.cacheCollectionProjections([server], directory: nil, pin: nil)
+        XCTAssertEqual(snapshot.items["coin"]?.valuation?.id, "selected")
+        XCTAssertEqual(snapshot.items["coin"]?.valuation?.amountMinor, 673200)
+        server.valuation = nil
+        snapshot.cacheCollectionProjections([server], directory: nil, pin: nil)
+        XCTAssertNil(snapshot.items["coin"]?.selectedValuationText)
+        XCTAssertEqual(snapshot.items["coin"]?.selectedValuationRead, true)
+        XCTAssertEqual(snapshot.cursor, "cursor-metal")
     }
 
     func testPrimaryCollectionTotalUsesServerCoverageAndDoesNotAddSeparateSummaries() throws {
         let response = try JSONDecoder().decode(CollectionSummary.self, from: Data(#"""
         {"valuation":{"currency":"RUB","coveredCount":58,"unvaluedCount":27,"conservativeTotalMinor":181072568},
+        "primaryValuationSummary":{"contract":"numi-collection-primary-valuation-v1","currency":"RUB",
+        "coveredCount":58,"unvaluedCount":27,"totalMinor":181072568},
         "valuationSummary":{"contract":"numi-collection-valuation-v1","currency":"RUB","totalMinor":20000000,
         "asOf":"2026-11-10","collectionVersion":"test","eligibleCount":85,"coveredCount":12,"marketCount":0,"metalCount":12,"snapshots":[]},
         "forecastSummary":{"contract":"numi-saved-collection-forecast-v1","asOf":"2026-11-10",
@@ -269,40 +282,50 @@ private final class ValuationProtocol: URLProtocol {
     private static var count = 0
     static var fail = false
     static var qualityRequired = false
-    static var forecastEnabled = false
+    static var keys: [String] = []
+    static var itemVersion: Int64 = 1
+    static var valued = false
     static var calculations: Int { lock.lock(); defer { lock.unlock() }; return count }
-    static func reset() { lock.lock(); defer { lock.unlock() }; count = 0; fail = false; qualityRequired = false; forecastEnabled = false }
+    static func reset() { lock.lock(); defer { lock.unlock() }; count = 0; fail = false; qualityRequired = false; keys = []; itemVersion = 1; valued = false }
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         let path = request.url!.path
         if path.hasSuffix("/valuation/recalculate") {
-            Self.lock.lock(); Self.count += 1; let fail = Self.fail; let quality = Self.qualityRequired; Self.lock.unlock()
-            if fail { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)); return }
-            if Self.forecastEnabled {
-                guard OnboardingFixtureProtocol.fields(request)["target"] as? String == "forecast",
-                      request.value(forHTTPHeaderField: "Idempotency-Key") != nil else {
-                    respond(400, #"{"error":{"code":"unexpected_request"}}"#); return
-                }
-                respond(200, #"{"valuation":{"id":"vf","status":"ready","forecast":{"contract":"numi-saved-collection-forecast-v1","status":"available","itemVersion":1,"currency":"RUB","medianMinor":12345,"calculatedAt":"2026-11-10","valuationId":"vf"}}}"#)
-                return
+            guard let key = request.value(forHTTPHeaderField: "Idempotency-Key"),
+                  UUID(uuidString: key) != nil, OnboardingFixtureProtocol.fields(request).isEmpty else {
+                respond(400, #"{"error":{"code":"unexpected_request"}}"#); return
             }
+            Self.lock.lock()
+            Self.count += 1; Self.keys.append(key)
+            let fail = Self.fail, quality = Self.qualityRequired
+            if !fail { Self.valued = true }
+            Self.lock.unlock()
+            if fail { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)); return }
             respond(200, quality
                 ? #"{"valuation":{"id":"v","status":"insufficient_data","abstainReason":"grade_required","medianMinor":null}}"#
                 : #"{"valuation":{"id":"v","status":"ready","medianMinor":17000}}"#)
         } else if request.httpMethod == "PATCH" {
             let fields = OnboardingFixtureProtocol.fields(request)
+            Self.itemVersion = 2
             let item: [String: Any] = ["id": "coin", "version": 2, "typeId": fields["typeId"] ?? 42,
                 "properties": fields["properties"] ?? [:], "status": "active", "notes": "Мои заметки",
                 "valuationAvailability": ["contract": "numi-collection-valuation-v1", "itemVersion": 2,
                     "state": "temporarily_unavailable", "canRecalculate": true]]
             respond(200, String(decoding: try! JSONSerialization.data(withJSONObject: ["item": item]), as: UTF8.self))
         } else if path.hasSuffix("/items/coin") && request.httpMethod == "GET" {
-            if Self.forecastEnabled {
-                respond(200, #"{"item":{"id":"coin","version":1,"typeId":42,"status":"active","valuationAvailability":{"contract":"numi-collection-valuation-v1","itemVersion":1,"state":"missing_inputs","canRecalculate":false},"forecastAvailability":{"contract":"numi-collection-forecast-availability-v1","kind":"forecast","status":"available","canRecalculate":true}}}"#)
-                return
+            let version = Self.itemVersion
+            var availability: [String: Any] = ["contract": "numi-collection-valuation-v1", "itemVersion": version,
+                "state": "temporarily_unavailable", "canRecalculate": true]
+            var item: [String: Any] = ["id": "coin", "version": version, "typeId": 42, "status": "active"]
+            if Self.valued && Self.qualityRequired {
+                availability["reason"] = "grade_required"
+                availability["canRecalculate"] = false
+            } else if Self.valued {
+                item["valuation"] = ["id": "v", "status": "ready", "amountMinor": 17000, "medianMinor": 17000, "currency": "RUB"]
             }
-            respond(200, #"{"item":{"id":"coin","version":1,"typeId":42,"status":"active","valuationAvailability":{"contract":"numi-collection-valuation-v1","itemVersion":1,"state":"temporarily_unavailable","reason":"current_snapshot_required","canRecalculate":true}}}"#)
+            item["valuationAvailability"] = availability
+            respond(200, String(decoding: try! JSONSerialization.data(withJSONObject: ["item": item]), as: UTF8.self))
         } else if path.hasSuffix("/sync") {
             respond(200, #"{"changes":[],"nextCursor":"initial","hasMore":false}"#)
         } else if path.contains("/auth/") {
