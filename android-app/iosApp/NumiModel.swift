@@ -142,6 +142,10 @@ import SwiftUI
         return true
     }
     func resolvedCoinID(_ id: String) -> String { localToRemote[id] ?? id }
+    func isCollectionItemVisible(_ id: String) -> Bool {
+        !deletedCoinIDs.contains(id) && !deletingCoinIDs.contains(id) &&
+            !deletingCoinIDs.contains(where: { resolvedCoinID($0) == id })
+    }
     func recordForegroundActivity() async {
         guard let account = user?.id, !fixture else { return }
         if await api.requiresAuthentication(account: account) { needsLogin = true; return }
@@ -1225,7 +1229,7 @@ import SwiftUI
             }
         }
         try await disk.save(library, account: account)
-        page.items = rows
+        page.items = rows.filter { isCollectionItemVisible($0.id) }
         return page
     }
 

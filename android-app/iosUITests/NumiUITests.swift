@@ -216,10 +216,22 @@ final class NumiUITests: XCTestCase {
         XCTAssertTrue(app.buttons["recognition.collection"].waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["recognition.collection"].tap()
         XCTAssertTrue(app.buttons["album.add"].waitForExistence(timeout: 5), app.debugDescription)
-        app.buttons["album.add"].tap()
-        XCTAssertTrue(app.buttons["add.candidate.42"].waitForExistence(timeout: 15), app.debugDescription)
-        XCTAssertTrue(app.images["add.photo.0"].exists)
-        XCTAssertTrue(app.images["add.photo.1"].exists)
+        let savedCoin = app.buttons["coin.saved-first-coin"]
+        XCTAssertTrue(savedCoin.waitForExistence(timeout: 25), app.debugDescription)
+        XCTAssertTrue(waitUntilHittable(savedCoin), app.debugDescription)
+        savedCoin.tap()
+        XCTAssertTrue(app.staticTexts["coin.title"].waitForExistence(timeout: 10), app.debugDescription)
+        let first = app.descendants(matching: .any)["coin.photo.0"].firstMatch
+        let second = app.descendants(matching: .any)["coin.photo.1"].firstMatch
+        XCTAssertTrue(waitUntilHittable(first), app.debugDescription)
+        if !second.isHittable { first.swipeLeft() }
+        XCTAssertTrue(waitUntilHittable(second), app.debugDescription)
+        let candidate = app.buttons["coin.recognitionCandidate.42"]
+        for _ in 0..<3 {
+            if candidate.isHittable { break }
+            app.swipeUp()
+        }
+        XCTAssertTrue(waitUntilHittable(candidate), app.debugDescription)
         attach(app, "Result after leaving the auction story")
     }
     func testExpiredSessionOverCaptureKeepsBothPhotosAndReturnsAfterLogin() {
@@ -301,7 +313,15 @@ final class NumiUITests: XCTestCase {
         XCTAssertTrue(app.buttons["album.filters"].waitForExistence(timeout: 10))
         app.buttons["album.filters"].tap(); app.buttons["filters.choice.Россия"].tap(); app.buttons["filters.cancel"].tap()
         XCTAssertTrue(app.buttons["coin.demo-2"].waitForExistence(timeout: 5))
-        let search = app.textFields["album.search"]; search.tap(); search.typeText("2004 Russia экспедиция")
+        let search = app.textFields["album.search"]
+        XCTAssertTrue(waitUntilHittable(search), app.debugDescription)
+        for _ in 0..<3 {
+            if app.keyboards.firstMatch.exists { break }
+            search.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            _ = app.keyboards.firstMatch.waitForExistence(timeout: 3)
+        }
+        XCTAssertTrue(app.keyboards.firstMatch.exists, app.debugDescription)
+        search.typeText("2004 Russia экспедиция")
         XCTAssertTrue(app.buttons["coin.demo-1"].waitForExistence(timeout: 5)); XCTAssertFalse(app.buttons["coin.demo-2"].exists)
     }
     func testOverviewShowsDailyHistoryAndReturnsToCollection() {

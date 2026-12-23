@@ -47,7 +47,7 @@ struct CoinDetailView: View {
                                         do { try await model.linkCatalog(coin.id, choice: choice) }
                                         catch { localError = error.localizedDescription }
                                     }
-                                }
+                                }.accessibilityIdentifier("coin.recognitionCandidate.\(candidate.id)")
                             } else { RecognitionReferenceView(candidate: candidate) }
                         }
                     }
@@ -146,6 +146,7 @@ struct CoinDetailView: View {
                     ForEach(Array(images.enumerated()), id: \.offset) { index, key in
                         CachedCoinImage(disk: model.disk, account: model.user?.id ?? "", cacheKey: key, revision: model.mediaRevision)
                             .aspectRatio(1, contentMode: .fit).cornerRadius(18).accessibilityLabel("Фото монеты")
+                            .accessibilityIdentifier("coin.photo.\(index)")
                             .onTapGesture { photoIndex = index }
                     }
                 }.frame(maxHeight: 370)
@@ -156,6 +157,7 @@ struct CoinDetailView: View {
                             .aspectRatio(1, contentMode: .fit).cornerRadius(20)
                             .padding(.bottom, 24)
                             .accessibilityLabel("Фото монеты")
+                            .accessibilityIdentifier("coin.photo.\(index)")
                             .onTapGesture { photoIndex = index }
                     }
                 }.tabViewStyle(.page).frame(height: 370)

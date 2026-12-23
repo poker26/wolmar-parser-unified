@@ -78,6 +78,9 @@ struct NumiHomeView: View {
             browser = saved; browserAccount = account
         }
         .onChange(of: adding) { model.setCaptureActive($0) }
+        .onChange(of: model.mediaRevision) { _ in
+            if !adding { Task { await refreshAddDraft() } }
+        }
         .onChange(of: browser) { value in
             guard let account = browserAccount, account == model.user?.id else { return }
             Task { try? await model.disk.saveBrowser(value, account: account) }
@@ -111,7 +114,7 @@ struct CollectionScreen: View {
         #if DEBUG
         if model.hasLocalUIFixtures { return filterCollection(model.coins, state: state) }
         #endif
-        return visiblePage?.items ?? []
+        return visiblePage?.items.filter { model.isCollectionItemVisible($0.id) } ?? []
     }
     private var selectedMaterialLabels: [String] {
         let labels = Dictionary((visiblePage?.materialGroups ?? []).map { ($0.id, $0.label) },
