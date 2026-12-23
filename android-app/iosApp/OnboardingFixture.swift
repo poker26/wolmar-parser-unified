@@ -27,7 +27,7 @@ final class OnboardingFixtureProtocol: URLProtocol {
         else if path.hasSuffix("password-reset/confirm") && fields["code"] as? String != "TEST-CODE-1234" {
             status = 400; body = ["error": ["code": "invalid_reset_code"]]
         } else if path.contains("/auth/") {
-            body = ["user": ["id": "onboarding-user", "email": path.hasSuffix("/guest") ? "" : "new@example.invalid", "isGuest": path.hasSuffix("/guest")]]
+            body = ["user": ["id": path.hasSuffix("/guest") ? (fields["id"] as? String ?? "onboarding-user") : "onboarding-user", "email": path.hasSuffix("/guest") ? "" : "new@example.invalid", "isGuest": path.hasSuffix("/guest")]]
             headers["Set-Cookie"] = "__Host-wolmar_session=fixture; Path=/; Secure; HttpOnly, __Host-wolmar_csrf=csrf-fixture; Path=/; Secure"
         } else if path == "/api/v1/account/deletion",
                   ProcessInfo.processInfo.arguments.contains("-numi-deletion-warning") {

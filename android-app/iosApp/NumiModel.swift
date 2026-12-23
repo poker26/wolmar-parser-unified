@@ -68,7 +68,7 @@ import SwiftUI
             config.protocolClasses = [OnboardingFixtureProtocol.self]
             let vault = SessionVault(service: "numi-onboarding-ui-" + UUID().uuidString)
             let guestVault = GuestVault(service: "numi-onboarding-guest-ui-" + UUID().uuidString)
-            if arguments.contains("-numi-notifications-fixture") {
+            if arguments.contains("-numi-ui-fixture") || arguments.contains("-numi-store-fixture") {
                 try? vault.write(SavedSession(user: NumiUser(id: "ui-fixture", email: "demo@example.invalid"),
                     cookies: [SavedCookie(name: "__Host-wolmar_session", value: "fixture", expires: nil), SavedCookie(name: "__Host-wolmar_csrf", value: "csrf-fixture", expires: nil)]))
             }
@@ -211,7 +211,7 @@ import SwiftUI
             if ProcessInfo.processInfo.arguments.contains("-numi-ui-fixture") {
                 fixture = true
                 user = NumiUser(id: "ui-fixture", email: "demo@example.invalid", displayName: "Коллекционер")
-                if ProcessInfo.processInfo.arguments.contains("-numi-notifications-fixture") { _ = try await api.restore() }
+                _ = try await api.restore()
                 library = try Self.fixtureLibrary()
                 if ProcessInfo.processInfo.arguments.contains("-numi-golos-preview") {
                     library.items["demo-1"]?.typeName = "25 рублей. Вторая Камчатская экспедиция. Памятная монета Банка России"
@@ -892,6 +892,14 @@ import SwiftUI
             } catch is CancellationError {
                 await disk.diagnostic(operation, "operation_interrupted", stage: "save")
                 throw CancellationError()
+            } catch NumiError.sessionExpired {
+                throw NumiError.sessionExpired
+            } catch NumiError.unavailable {
+                throw NumiError.unavailable
+            } catch {
+                failed.insert(first.id); firstFailure = error
+                await disk.diagnostic(operation, "queue_state_changed", stage: "save", error: error,
+                    details: ["reason": .text("pending_record_retained")])
             }
         }
         await disk.diagnostic(sync, "queue_state_changed", stage: "sync",
@@ -903,7 +911,7 @@ import SwiftUI
             details: ["pendingPhotos": .integer(Int64(first.photoKeys.count)), "reason": .text("pending_create")])
         guard continueSync(account, token) else { return }
         progress = "Отправка монеты…"
-        let remote: Coin
+        var remote: Coin
         let savedPhotos: [CoinPhoto]?
         if let saved = first.remoteCoin { remote = saved; savedPhotos = first.remotePhotos }
         else {
@@ -926,6 +934,43 @@ import SwiftUI
         }
         await disk.diagnostic(operation, "local_commit_succeeded", stage: "save", receipt: operation.lastSave(),
             itemId: remote.id, details: ["version": .integer(remote.version)])
+        // A retry can return a card saved before the collector edited the local draft.
+        // Its identity is already durable. Reapply explicit draft edits through the ordinary update.
+        if operation.lastSave()?.httpStatus == 200 || first.remoteCoin != nil {
+            if let latest = library.items[remote.id], latest.version > remote.version { remote = latest }
+            if let currentPending = pendingCoins.first(where: { $0.id == first.id }) {
+                let input = currentPending.input
+                var properties = remote.properties ?? CoinProperties(values: [:])
+                var changed = false
+                for field in input.properties?.manualFields ?? [] {
+                    let value = input.properties?.values[field] ?? ""
+                    if properties.values[field] != value || !properties.manualFields.contains(field) {
+                        properties.values[field] = value
+                        if !properties.manualFields.contains(field) { properties.manualFields.append(field) }
+                        changed = true
+                    }
+                }
+                let name = input.userLabelSource == CoinName.user ? input.userLabel : remote.userLabel
+                let source = input.userLabelSource == CoinName.user ? input.userLabelSource : remote.userLabelSource
+                let notes = input.notes ?? remote.notes
+                let price = input.purchasePriceMinor ?? remote.purchasePriceMinor
+                let currency = input.purchaseCurrency ?? remote.purchaseCurrency
+                let date = input.purchaseDate ?? remote.purchaseDate
+                let purchaseSource = input.purchaseSource ?? remote.purchaseSource
+                if changed || name != remote.userLabel || notes != remote.notes || price != remote.purchasePriceMinor ||
+                    currency != remote.purchaseCurrency || date != remote.purchaseDate || purchaseSource != remote.purchaseSource {
+                    remote = try await api.update(remote.id, version: remote.version, input: UpdateCoinInput(
+                        identifiedYear: properties.manualFields.contains("year") ? properties.values["year"].flatMap(Int.init) : remote.identifiedYear,
+                        userLabel: name, gradeCode: remote.gradeCode, purchasePriceMinor: price, purchaseCurrency: currency,
+                        purchaseDate: date, purchaseSource: purchaseSource, notes: notes, properties: properties, userLabelSource: source))
+                    guard current(account, token), let index = pendingCoins.firstIndex(where: { $0.id == first.id }) else { return }
+                    pendingCoins[index].remoteCoin = remote
+                    try await commitSideEffect(operation, remote: remote, stage: "retained_edits") {
+                        try await disk.savePending(pendingCoins, account: account)
+                    }
+                }
+            }
+        }
         if let hint = first.recognitionHint {
             try await commitSideEffect(operation, remote: remote, stage: "recognition_hint") {
                 try await disk.saveRecognitionHint(hint, account: account, coinID: remote.id)
@@ -984,7 +1029,8 @@ import SwiftUI
             }
         }
         guard current(account, token) else { return }
-        library.items[remote.id] = remote
+        let latestRemote = library.items[remote.id].flatMap { $0.version > remote.version ? $0 : nil } ?? remote
+        library.items[remote.id] = latestRemote
         for photo in photos { library.photos[photo.id] = photo }
         do { try await disk.save(library, account: account) }
         catch {

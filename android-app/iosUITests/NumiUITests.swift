@@ -68,7 +68,8 @@ final class NumiUITests: XCTestCase {
         app.launch()
         XCTAssertTrue(app.buttons["coin.demo-1"].waitForExistence(timeout: 10))
         app.buttons["coin.demo-1"].tap()
-        XCTAssertTrue(app.staticTexts["Уточнить сохранность"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["coin.amount"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["coin.amount"].label, "Не установлено")
         app.buttons["coin.market"].tap()
         let field = app.textFields["valuation.quality"]
         XCTAssertTrue(field.waitForExistence(timeout: 5))
@@ -612,6 +613,7 @@ final class NumiUITests: XCTestCase {
         XCTAssertTrue(coin.waitForExistence(timeout: 10))
         coin.tap()
         let linkedCatalog = app.buttons["coin.catalog"]
+        for _ in 0..<4 where !linkedCatalog.isHittable { app.swipeUp() }
         XCTAssertTrue(waitUntilHittable(linkedCatalog), app.debugDescription)
         linkedCatalog.tap()
         let linkedRetry = app.buttons["catalog.linked.retry"]

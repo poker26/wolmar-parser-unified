@@ -116,7 +116,7 @@ final class ReadyPairProtocol: URLProtocol {
     override func startLoading() {
         let path=request.url!.path
         XCTAssertFalse(Self.rejectPhotoListing && path.hasSuffix("/photos"), "Atomic metadata must acknowledge photos without listing them again")
-        XCTAssertTrue(path.hasSuffix("/photos") || path.hasSuffix("/sync") || path.hasSuffix("/value-history"),"Unexpected request: \(path)")
+        XCTAssertTrue(path.hasSuffix("/photos") || path.hasSuffix("/sync") || path.hasSuffix("/value-history") || path.hasSuffix("/collection/items"),"Unexpected request: \(path)")
         let hash=SHA256.hash(data:Self.bytes).map { String(format:"%02x",$0) }.joined()
         let pair=(0...1).map { index in
             "{\"id\":\"photo-\(index)\",\"itemId\":\"item\",\"side\":\"\(index==0 ? "obverse":"reverse")\",\"sortOrder\":\(index),\"status\":\"ready\",\"byteSize\":\(Self.bytes.count),\"sha256\":\"\(hash)\"}"
@@ -124,6 +124,7 @@ final class ReadyPairProtocol: URLProtocol {
         let body: String
         if path.hasSuffix("/photos") { body = "{\"photos\":[\(pair)]}" }
         else if path.hasSuffix("/value-history") { body = #"{"currency":"RUB","points":[]}"# }
+        else if path.hasSuffix("/collection/items") { body = #"{"items":[]}"# }
         else { body = "{\"changes\":[],\"nextCursor\":\"cursor-existing\",\"hasMore\":false}" }
         client?.urlProtocol(self,didReceive:HTTPURLResponse(url:request.url!,statusCode:200,httpVersion:nil,headerFields:["Content-Type":"application/json"])!,cacheStoragePolicy:.notAllowed)
         client?.urlProtocol(self,didLoad:Data(body.utf8));client?.urlProtocolDidFinishLoading(self)

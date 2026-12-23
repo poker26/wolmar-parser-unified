@@ -161,6 +161,7 @@ actor NumiAPI {
         cookies = []
         let response: UserResponse = try await request("api/v1/auth/guest", method: "POST", body: body)
         guard cookies.contains(where: { $0.name.hasSuffix("wolmar_session") && !$0.value.isEmpty }) else { throw NumiError.invalidResponse }
+        guard response.user.id == proof.id else { throw NumiError.invalidResponse }
         var guest = response.user; guest.isGuest = true
         user = guest
         try vault.write(SavedSession(user: guest, cookies: cookies))

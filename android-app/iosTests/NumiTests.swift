@@ -269,8 +269,19 @@ final class GuestStubProtocol: URLProtocol {
         let headers = path.hasSuffix("/auth/guest")
             ? ["Content-Type": "application/json", "Set-Cookie": "__Host-wolmar_session=test-session; Path=/; Secure; HttpOnly"]
             : ["Content-Type": "application/json"]
+        var data = request.httpBody ?? Data()
+        if data.isEmpty, let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while true {
+                let count = stream.read(&buffer, maxLength: buffer.count)
+                if count <= 0 { break }
+                data.append(contentsOf: buffer.prefix(count))
+            }
+        }
+        let proof = try? JSONDecoder().decode(GuestCredentials.self, from: data)
         let body = path.hasSuffix("/auth/guest")
-            ? #"{"user":{"id":"guest-test","email":"","isGuest":true}}"#
+            ? "{\"user\":{\"id\":\"\(proof?.id ?? "guest-test")\",\"email\":\"\",\"isGuest\":true}}"
             : #"{"changes":[],"nextCursor":"1","hasMore":false}"#
         client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: headers)!, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8)); client?.urlProtocolDidFinishLoading(self)

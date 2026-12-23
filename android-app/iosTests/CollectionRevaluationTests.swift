@@ -35,8 +35,8 @@ final class CollectionRevaluationTests: XCTestCase {
             XCTAssertNil(model.revaluationError)
             XCTAssertEqual(model.collectionRevaluation?.processed, 1)
             XCTAssertEqual(model.coins.first?.currentValuationAvailability?.amountMinor, 200000)
-            let expected = resume ? ["GET /api/v1/collection/valuation/recalculation", "GET /api/v1/collection/sync"]
-                : ["GET /api/v1/collection/sync", "POST /api/v1/collection/valuation/recalculate", "GET /api/v1/collection/sync", "GET /api/v1/collection/summary"]
+            let expected = resume ? ["GET /api/v1/collection/valuation/recalculation", "GET /api/v1/collection/sync", "GET /api/v1/collection/items", "GET /api/v1/collection/summary"]
+                : ["GET /api/v1/collection/sync", "GET /api/v1/collection/items", "POST /api/v1/collection/valuation/recalculate", "GET /api/v1/collection/sync", "GET /api/v1/collection/items", "GET /api/v1/collection/summary"]
             XCTAssertEqual(paths.filter { $0.contains("/collection/") }, expected)
             if !resume {
                 XCTAssertEqual(model.collectionSummary?.totalMinor, 200000)
