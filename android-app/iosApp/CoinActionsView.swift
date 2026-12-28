@@ -182,7 +182,7 @@ struct LinkedCatalogView: View {
                             if let detail {
                                 let selectedIssue = detail.issues.first { $0.id == coin.issueId }
                                 let photographs = detail.photographs(selectedIssue)
-                                if !photographs.isEmpty { CatalogCandidateGallery(api: model.api, candidates: photographs) }
+                                if !photographs.isEmpty { CatalogCandidateGallery(api: model.api, candidates: photographs, sideBySide: selectedIssue != nil) }
                                 else if selectedIssue != nil { Text("Фотографий этой разновидности пока нет").foregroundColor(Cabinet.muted) }
                                 Text(detail.type.name).font(.system(size: 31, design: .serif))
                                 VStack(alignment: .leading, spacing: 8) {

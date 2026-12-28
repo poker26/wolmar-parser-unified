@@ -195,7 +195,7 @@ struct CatalogBrowseDetailView: View {
                         }
                         let photographs = detail.photographs(issue)
                         if !photographs.isEmpty {
-                            CatalogCandidateGallery(api: browser.app.api, candidates: photographs)
+                            CatalogCandidateGallery(api: browser.app.api, candidates: photographs, sideBySide: !detail.issues.isEmpty)
                                 .id(selectedIssue)
                         } else if issue != nil {
                             Text("Фотографий этой разновидности пока нет").foregroundColor(Cabinet.muted)
@@ -304,6 +304,7 @@ private struct CatalogSourceLink: View {
 struct CatalogCandidateGallery: View {
     let api: NumiAPI
     let candidates: [CatalogPhotoCandidate]
+    var sideBySide = false
     @Environment(\.horizontalSizeClass) private var widthClass
     @State private var displayed: [String: CatalogPhotoCandidate] = [:]
     var body: some View {
@@ -311,7 +312,7 @@ struct CatalogCandidateGallery: View {
             if !sides.contains(side) { sides.append(side) }
         }
         let ordered = sides.filter { $0 == "reverse" } + sides.filter { $0 != "reverse" }
-        if !ordered.isEmpty {
+        if !ordered.isEmpty && sideBySide {
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .top, spacing: 12) {
                     ForEach(ordered, id: \.self) { side in
@@ -333,6 +334,13 @@ struct CatalogCandidateGallery: View {
                     }
                 }
             }
+        } else if !ordered.isEmpty {
+            TabView {
+                ForEach(ordered, id: \.self) { side in
+                    CatalogCandidateImage(api: api, candidates: candidates.filter { $0.side == side }, height: 260,
+                                          canZoom: true).padding(.bottom, 20)
+                }
+            }.tabViewStyle(.page).frame(height: 310)
         }
     }
 }
@@ -358,7 +366,7 @@ struct CatalogCandidateImage: View {
                 } else { photo }
             }
             if showSources, let displayed {
-                ForEach(displayed.sources, id: \.self) { CatalogSourceLink(source: $0, compact: true) }
+                ForEach(displayed.sources, id: \.self) { CatalogSourceLink(source: $0, compact: !canZoom) }
             }
         }.task(id: candidates) {
             data = nil; displayed = nil; onDisplayed?(nil); zoom = false
