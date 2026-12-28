@@ -193,7 +193,7 @@ struct CatalogBrowseDetailView: View {
                                 }
                             }
                         }
-                        let photographs = detail.photographs(issue)
+                        let photographs = detail.photoCandidates(for: issue)
                         if !photographs.isEmpty {
                             CatalogCandidateGallery(api: browser.app.api, candidates: photographs, sideBySide: !detail.issues.isEmpty)
                                 .id(selectedIssue)

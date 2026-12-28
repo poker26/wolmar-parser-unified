@@ -114,7 +114,7 @@ struct CatalogDetail: Codable {
     var era: String?; var kmNumber: String?; var ruler: String?; var issuer: String?
     var design: String?; var issues: [CatalogIssue]
     var catalogContractVersion: Int?; var photoContractVersion: String?
-    func photographs(_ issue: CatalogIssue? = nil) -> [CatalogPhotoCandidate] {
+    func photoCandidates(for issue: CatalogIssue? = nil) -> [CatalogPhotoCandidate] {
         if let issue { return issue.photoCandidates ?? [] }
         return type.photoCandidates ?? []
     }
