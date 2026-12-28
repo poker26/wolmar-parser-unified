@@ -81,7 +81,16 @@ struct CatalogPage: Codable {
         return items.count < total ? items.count : nil
     }
 }
-struct CatalogPhotoSource: Codable, Hashable { let name: String; let url: String }
+struct CatalogPhotoSource: Codable, Hashable {
+    let name: String; let url: String
+    var page: Int? = nil; var ordinal: Int? = nil; var attribution: String? = nil
+    var caption: String {
+        let base = attribution?.nonempty ?? ([name] + (page.map { ["с. \($0)"] } ?? [])).joined(separator: ", ")
+        guard let ordinal else { return base }
+        let position = "№\(ordinal)"
+        return base.replacingOccurrences(of: " ", with: "").contains(position) ? base : "\(base), \(position)"
+    }
+}
 struct CatalogPhotoCandidate: Codable, Hashable {
     let side: String; let url: String; let verified: Bool
     let sources: [CatalogPhotoSource]
@@ -98,12 +107,17 @@ func loadCatalogPhoto<Image>(_ candidates: [CatalogPhotoCandidate],
 struct CatalogIssue: Codable, Identifiable {
     let id: Int64; var year: Int?; var yearLabel: String?; var mint: String?
     var variety: String?; var mintage: Int64?
+    var photoCandidates: [CatalogPhotoCandidate]? = nil
 }
 struct CatalogDetail: Codable {
     var type: CatalogChoice; var diameter: String?; var edge: String?; var mint: String?
     var era: String?; var kmNumber: String?; var ruler: String?; var issuer: String?
     var design: String?; var issues: [CatalogIssue]
     var catalogContractVersion: Int?; var photoContractVersion: String?
+    func photographs(_ issue: CatalogIssue? = nil) -> [CatalogPhotoCandidate] {
+        if let issue { return issue.photoCandidates ?? [] }
+        return type.photoCandidates ?? []
+    }
     func snapshot(_ issue: CatalogIssue? = nil) -> CatalogSnapshot {
         CatalogSnapshot(detailsVersion: 1, denomination: type.denomination, mass: type.mass,
             composition: type.composition, subject: type.subject, quality: type.quality,

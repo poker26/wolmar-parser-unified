@@ -23,7 +23,22 @@ final class OnboardingFixtureProtocol: URLProtocol {
         var headers = ["Content-Type": "application/json"]
         let requestData = Self.data(request)
         let fields = (try? JSONSerialization.jsonObject(with: requestData)) as? [String: Any] ?? [:]
-        if path.hasSuffix("password-reset/request") { status = 202; body = ["accepted": true] }
+        if let fixture = ProcessInfo.processInfo.environment["NUMI_ISSUE_DETAIL"],
+           let bytes = fixture.data(using: .utf8),
+           let detail = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],
+           let type = detail["type"] as? [String: Any], let id = type["id"] as? NSNumber,
+           path == "/api/v1/catalog/types/\(id.int64Value)" || path == "/api/v1/catalog/search" {
+            body = path.hasSuffix("/search") ? ["total": 1, "items": [type]] as [String: Any] : detail
+        } else if path.hasPrefix("/api/coincat/source-photo/"),
+                  let encoded = ProcessInfo.processInfo.environment["NUMI_ISSUE_PHOTO_" + request.url!.lastPathComponent],
+                  let bytes = Data(base64Encoded: encoded) {
+            let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil,
+                                           headerFields: ["Content-Type": "image/jpeg"])!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: bytes)
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        } else if path.hasSuffix("password-reset/request") { status = 202; body = ["accepted": true] }
         else if path.hasSuffix("password-reset/confirm") && fields["code"] as? String != "TEST-CODE-1234" {
             status = 400; body = ["error": ["code": "invalid_reset_code"]]
         } else if path.contains("/auth/") {

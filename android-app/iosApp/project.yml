@@ -76,7 +76,12 @@ targets:
   NumiUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: ../iosUITests
+    sources:
+      - path: ../iosUITests
+        excludes: [Fixtures]
+      - path: ../iosUITests/Fixtures
+        type: folder
+        buildPhase: resources
     dependencies:
       - target: Numi
     settings:

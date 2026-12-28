@@ -180,7 +180,10 @@ struct LinkedCatalogView: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 20) {
                             if let detail {
-                                CatalogCandidateGallery(api: model.api, candidates: detail.type.photoCandidates ?? [])
+                                let selectedIssue = detail.issues.first { $0.id == coin.issueId }
+                                let photographs = detail.photographs(selectedIssue)
+                                if !photographs.isEmpty { CatalogCandidateGallery(api: model.api, candidates: photographs) }
+                                else if selectedIssue != nil { Text("Фотографий этой разновидности пока нет").foregroundColor(Cabinet.muted) }
                                 Text(detail.type.name).font(.system(size: 31, design: .serif))
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text("Выпуск").font(.title3.weight(.medium))

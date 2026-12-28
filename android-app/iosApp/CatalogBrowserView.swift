@@ -177,8 +177,31 @@ struct CatalogBrowseDetailView: View {
                         }
                         else { ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("catalog.loading") }
                     } else if let detail {
-                        CatalogCandidateGallery(api: browser.app.api, candidates: detail.type.photoCandidates ?? [])
-                        Text(detail.type.name).font(Golos.heading(31)).fixedSize(horizontal: false, vertical: true)
+                        if !detail.issues.isEmpty {
+                            Text(detail.type.name).font(Golos.heading(31)).fixedSize(horizontal: false, vertical: true)
+                            NumiActionRow(title: "Выпуски и разновидности", detail: issueCaption) { showIssues.toggle() }
+                                .accessibilityIdentifier("catalog.issues")
+                            if showIssues {
+                                issueOption(title: "Весь выпуск", selected: selectedIssue == nil, id: "all") {
+                                    selectedIssue = nil; showIssues = false
+                                }
+                                ForEach(detail.issues) { option in
+                                    issueOption(title: issueName(option), selected: selectedIssue == option.id,
+                                                id: String(option.id), mintage: option.mintage) {
+                                        selectedIssue = option.id; showIssues = false
+                                    }
+                                }
+                            }
+                        }
+                        let photographs = detail.photographs(issue)
+                        if !photographs.isEmpty {
+                            CatalogCandidateGallery(api: browser.app.api, candidates: photographs)
+                                .id(selectedIssue)
+                        } else if issue != nil {
+                            Text("Фотографий этой разновидности пока нет").foregroundColor(Cabinet.muted)
+                                .accessibilityIdentifier("catalog.issue.noPhotos")
+                        }
+                        if detail.issues.isEmpty { Text(detail.type.name).font(Golos.heading(31)).fixedSize(horizontal: false, vertical: true) }
                         let count = owned(detail.type)
                         if count > 0 { Text("В коллекции: \(count)").foregroundColor(Cabinet.copper) }
                         Button(saved ? "Добавлено" : count == 0 ? "Добавить в коллекцию" : "Добавить ещё экземпляр") {
@@ -192,14 +215,7 @@ struct CatalogBrowseDetailView: View {
                         if let saveError { ErrorBanner(text: saveError) { self.saveError = nil } }
                         NumiActionRow(title: "Оценка и проходы") { showMarket = true }
                         facts(detail)
-                        if !detail.issues.isEmpty {
-                            NumiActionRow(title: "Выпуски и разновидности", detail: issueCaption) { showIssues.toggle() }
-                            if showIssues { ForEach(detail.issues) { option in
-                                Button { selectedIssue = selectedIssue == option.id ? nil : option.id } label: {
-                                    HStack { Image(systemName: selectedIssue == option.id ? "largecircle.fill.circle" : "circle"); VStack(alignment: .leading) { Text(issueName(option)); if let n = option.mintage { Text("Тираж: \(n.formatted())").font(.caption).foregroundColor(Cabinet.muted) } }; Spacer() }.padding(.vertical, 8)
-                                }.buttonStyle(.plain)
-                            } }
-                        }
+
                     } else { ProgressView().frame(maxWidth: .infinity).accessibilityIdentifier("catalog.loading") }
                 }.padding(20).padding(.bottom, 20).frame(maxWidth: 760)
             }.frame(width: viewport.size.width, height: max(0, viewport.size.height - 58), alignment: .top)
@@ -225,7 +241,19 @@ struct CatalogBrowseDetailView: View {
         }
     }
     private var issue: CatalogIssue? { detail?.issues.first { $0.id == selectedIssue } }
-    private var issueCaption: String { issue.map(issueName) ?? String(detail?.issues.count ?? 0) }
+    private var issueCaption: String { issue.map(issueName) ?? "Весь выпуск" }
+    private func issueOption(title: String, selected: Bool, id: String, mintage: Int64? = nil, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack {
+                Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                VStack(alignment: .leading) {
+                    Text(title)
+                    if let mintage { Text("Тираж: \(mintage.formatted())").font(.caption).foregroundColor(Cabinet.muted) }
+                }
+                Spacer()
+            }.padding(.vertical, 8).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("catalog.issue.\(id)")
+    }
     private func issueName(_ issue: CatalogIssue) -> String { [issue.yearLabel ?? issue.year.map(String.init), issue.mint, issue.variety].compactMap { $0?.nonempty }.joined(separator: " · ") }
     private func owned(_ type: CatalogChoice) -> Int {
         let identities = Set((type.identityIds ?? []) + [type.id])
@@ -257,20 +285,54 @@ struct CatalogBrowseDetailView: View {
     }
 }
 
+private func catalogSideLabel(_ side: String) -> String { side == "reverse" ? "Реверс" : "Аверс" }
+
+private struct CatalogSourceLink: View {
+    let source: CatalogPhotoSource
+    var compact = false
+    var side: String? = nil
+    var body: some View {
+        if let url = URL(string: source.url), let scheme = url.scheme,
+           ["https", "http"].contains(scheme), url.host != nil {
+            Link([side, compact ? source.name : source.caption].compactMap { $0 }.joined(separator: " · "), destination: url)
+                .font(.caption2).multilineTextAlignment(.leading)
+                .accessibilityIdentifier("catalog.source.\(source.ordinal.map(String.init) ?? source.url)")
+        }
+    }
+}
+
 struct CatalogCandidateGallery: View {
     let api: NumiAPI
     let candidates: [CatalogPhotoCandidate]
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @State private var displayed: [String: CatalogPhotoCandidate] = [:]
     var body: some View {
         let sides = candidates.map(\.side).reduce(into: [String]()) { sides, side in
             if !sides.contains(side) { sides.append(side) }
         }
-        if !sides.isEmpty {
-            TabView {
-                ForEach(sides.filter { $0 == "reverse" } + sides.filter { $0 != "reverse" }, id: \.self) { side in
-                    CatalogCandidateImage(api: api, candidates: candidates.filter { $0.side == side }, height: 260)
-                        .padding(.bottom, 20)
+        let ordered = sides.filter { $0 == "reverse" } + sides.filter { $0 != "reverse" }
+        if !ordered.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .top, spacing: 12) {
+                    ForEach(ordered, id: \.self) { side in
+                        CatalogCandidateImage(api: api, candidates: candidates.filter { $0.side == side },
+                                              height: widthClass == .regular ? 260 : 170, showSources: false, canZoom: true,
+                                              onDisplayed: { candidate in displayed[side] = candidate })
+                            .id(candidates.filter { $0.side == side })
+                            .frame(maxWidth: .infinity)
+                    }
                 }
-            }.tabViewStyle(.page).frame(height: 310)
+                let selected = ordered.compactMap { side in displayed[side].flatMap { candidates.contains($0) ? (side, $0.sources) : nil } }
+                if let first = selected.first, selected.allSatisfy({ $0.1 == first.1 }) {
+                    ForEach(first.1, id: \.self) { CatalogSourceLink(source: $0) }
+                } else {
+                    ForEach(ordered, id: \.self) { side in
+                        if let candidate = displayed[side], candidates.contains(candidate) {
+                            ForEach(candidate.sources, id: \.self) { CatalogSourceLink(source: $0, side: catalogSideLabel(side)) }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -279,28 +341,43 @@ struct CatalogCandidateImage: View {
     let api: NumiAPI
     let candidates: [CatalogPhotoCandidate]
     let height: CGFloat
-    @State private var image: UIImage?
+    var showSources = true
+    var canZoom = false
+    var onDisplayed: ((CatalogPhotoCandidate?) -> Void)? = nil
+    @State private var data: Data?
     @State private var displayed: CatalogPhotoCandidate?
+    @State private var zoom = false
     var body: some View {
         VStack(spacing: 4) {
-            if let image { Image(uiImage: image).resizable().scaledToFit().frame(height: height).cornerRadius(12) }
-            if let displayed {
-                ForEach(displayed.sources, id: \.self) { source in
-                    if let url = URL(string: source.url), let scheme = url.scheme,
-                       ["https", "http"].contains(scheme), url.host != nil {
-                        Link(source.name, destination: url).font(.caption2)
-                    }
-                }
+            if let data, let image = UIImage(data: data), let displayed {
+                let photo = Image(uiImage: image).resizable().scaledToFit().frame(height: height).cornerRadius(12)
+                if canZoom {
+                    Button { zoom = true } label: { photo }
+                        .buttonStyle(.plain).accessibilityLabel(catalogSideLabel(displayed.side))
+                        .accessibilityIdentifier("catalog.photo.\(displayed.side)")
+                } else { photo }
+            }
+            if showSources, let displayed {
+                ForEach(displayed.sources, id: \.self) { CatalogSourceLink(source: $0, compact: true) }
             }
         }.task(id: candidates) {
-            image = nil; displayed = nil
+            data = nil; displayed = nil; onDisplayed?(nil); zoom = false
             let reverse = candidates.filter { $0.side == "reverse" }
             let alternatives = candidates.filter { $0.side != "reverse" }
-            if let (candidate, decoded) = await loadCatalogPhoto(reverse + alternatives, load: { address in
-                guard let data = try? await api.imageData(address) else { return nil as UIImage? }
-                return UIImage(data: data)
+            if let (candidate, bytes) = await loadCatalogPhoto(reverse + alternatives, load: { address in
+                guard let bytes = try? await api.imageData(address), UIImage(data: bytes) != nil else { return nil as Data? }
+                return bytes
             }), !Task.isCancelled {
-                image = decoded; displayed = candidate
+                data = bytes; displayed = candidate; onDisplayed?(candidate)
+            }
+        }.fullScreenCover(isPresented: $zoom) {
+            if let data {
+                ZStack(alignment: .topTrailing) {
+                    Color.black.ignoresSafeArea()
+                    CapturePhotoZoom(data: data)
+                    Button("Закрыть") { zoom = false }.padding(16).foregroundColor(.white)
+                        .accessibilityIdentifier("catalog.photo.close")
+                }
             }
         }
     }

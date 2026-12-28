@@ -152,6 +152,43 @@ workflows:
     artifacts:
       - build/golos-preview/xcode-test.log
       - build/golos-preview/screenshots/**
+  numi-ios-issue-preview:
+    name: Numi issue photograph acceptance
+    instance_type: mac_mini_m2
+    max_build_duration: 45
+    environment:
+      xcode: latest
+      vars:
+        XCODE_PROJECT: "android-app/iosApp/Numi.xcodeproj"
+        XCODE_SCHEME: "Numi"
+    scripts:
+      - *numi_generate_project
+      - name: Verify issue gallery on iPhone and iPad
+        script: |
+          set -e
+          for KIND in iPhone iPad; do
+            DIR="build/issue-preview-$KIND"
+            mkdir -p "$DIR"
+            DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(x["udid"] for group in json.load(sys.stdin)["devices"].values() for x in group if sys.argv[1] in x["name"]))' "$KIND")
+            xcrun simctl boot "$DEVICE" 2>/dev/null || true
+            xcrun simctl bootstatus "$DEVICE" -b
+            result="$DIR/Numi.xcresult"
+            xcodebuild test -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
+              -destination "platform=iOS Simulator,id=$DEVICE" \
+              -only-testing:NumiUITests/CatalogIssuePhotoUITests \
+              -resultBundlePath "$result" CODE_SIGN_IDENTITY=- > "$DIR/xcode-test.log" 2>&1 || {
+                grep -E 'error:|Test Case .* failed' "$DIR/xcode-test.log" || true
+                tail -n 100 "$DIR/xcode-test.log"
+                xcrun xcresulttool export attachments --path "$result" --output-path "$DIR/screenshots" || true
+                exit 1
+              }
+            tail -n 30 "$DIR/xcode-test.log"
+            xcrun xcresulttool export attachments --path "$result" --output-path "$DIR/screenshots"
+            xcrun simctl shutdown "$DEVICE" || true
+          done
+    artifacts:
+      - build/issue-preview-*/xcode-test.log
+      - build/issue-preview-*/screenshots/**
   numi-ios-testflight:
     <<: *numi_ios_collection
     name: Numi iOS TestFlight
