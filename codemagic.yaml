@@ -235,6 +235,48 @@ workflows:
       - build/ios/ipa/*.ipa
       - /tmp/xcodebuild_logs/*.log
       - build/recheck-*/**
+  numi-ios-store-ipad-recheck:
+    <<: *numi_ios_collection
+    name: Numi App Store iPad recheck and signing
+    scripts:
+      - *numi_check_toolchain
+      - *numi_generate_project
+      - name: Recheck collection save and navigation on iPad
+        script: |
+          set -e
+          for KIND in iPad; do
+            DIR="build/recheck-$KIND"
+            mkdir -p "$DIR"
+            DEVICE=$(xcrun simctl list devices available -j | python3 -c 'import json,sys; print(next(x["udid"] for group in json.load(sys.stdin)["devices"].values() for x in group if sys.argv[1] in x["name"]))' "$KIND")
+            xcrun simctl boot "$DEVICE" 2>/dev/null || true
+            xcrun simctl bootstatus "$DEVICE" -b
+            result="$DIR/Numi.xcresult"
+            xcodebuild test -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
+              -destination "platform=iOS Simulator,id=$DEVICE" \
+              -only-testing:NumiTests \
+              -only-testing:NumiUITests/NumiUITests/testLeavingIdentificationKeepsBothPhotosAndReturnsToItsResult \
+              -only-testing:NumiUITests/NumiUITests/testAcknowledgedCaptureAppearsWhenLaterSyncFails \
+              -only-testing:NumiUITests/NumiUITests/testNewAccountAddsFirstCatalogCoin \
+              -only-testing:NumiUITests/NumiUITests/testCollectionFiltersStaySelectedAfterDetailAndOverviewReturn \
+              -only-testing:NumiUITests/NumiUITests/testExactRecognitionSavesCatalogTypeAndBothPhotosWithoutConfirmation \
+              -parallel-testing-enabled NO -retry-tests-on-failure -test-iterations 2 \
+              -resultBundlePath "$result" CODE_SIGN_IDENTITY=- > "$DIR/xcode-test.log" 2>&1 || {
+                grep -E 'error:|Test Case .* failed' "$DIR/xcode-test.log" || true
+                tail -n 100 "$DIR/xcode-test.log"
+                xcrun xcresulttool export attachments --path "$result" --output-path "$DIR/screenshots" || true
+                exit 1
+              }
+            tail -n 30 "$DIR/xcode-test.log"
+            xcrun xcresulttool export attachments --path "$result" --output-path "$DIR/screenshots"
+            xcrun simctl shutdown "$DEVICE" || true
+          done
+      - *numi_setup_signing
+      - *numi_build_ipa
+      - *numi_verify_push
+    artifacts:
+      - build/ios/ipa/*.ipa
+      - /tmp/xcodebuild_logs/*.log
+      - build/recheck-*/**
   numi-ios-testflight:
     <<: *numi_ios_collection
     name: Numi iOS TestFlight
