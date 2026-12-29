@@ -62,6 +62,22 @@ final class NumiUITests: XCTestCase {
         decline.tap()
         return true
     }
+    @discardableResult private func dismissKnownPasswordPrompt(_ app: XCUIApplication) -> Bool {
+        if dismissPasswordSavePrompt(app) { return true }
+        return dismissPasswordSavePrompt(XCUIApplication(bundleIdentifier: "com.apple.springboard"))
+    }
+    private func openAddFromCollection(_ app: XCUIApplication) {
+        let add = app.buttons["album.add"]
+        let screen = app.buttons["add.find"]
+        XCTAssertTrue(add.waitForExistence(timeout: 10), app.debugDescription)
+        for _ in 0..<3 {
+            if screen.exists { return }
+            dismissKnownPasswordPrompt(app)
+            if waitUntilHittable(add, timeout: 4) { add.tap() }
+            if screen.waitForExistence(timeout: 5) { return }
+        }
+        XCTAssertTrue(screen.exists, app.debugDescription)
+    }
     func testQualityRequiredHidesOldPriceAndRequiresExplicitInput() {
         let app = XCUIApplication()
         app.launchArguments = ["-numi-ui-fixture", "-numi-quality-required"]
@@ -242,7 +258,7 @@ final class NumiUITests: XCTestCase {
         app.textFields["login.email"].tap(); app.textFields["login.email"].typeText("new@example.invalid")
         app.secureTextFields["login.password"].tap(); app.secureTextFields["login.password"].typeText("test-password")
         app.buttons["login.submit"].tap()
-        XCTAssertTrue(app.buttons["album.add"].waitForExistence(timeout: 10)); app.buttons["album.add"].tap()
+        openAddFromCollection(app)
         acceptPhoto(app); acceptPhoto(app)
         XCTAssertTrue(app.staticTexts["Войдите снова"].waitForExistence(timeout: 10), app.debugDescription)
         XCTAssertEqual(app.textFields["login.email"].value as? String, "new@example.invalid")
@@ -255,6 +271,7 @@ final class NumiUITests: XCTestCase {
         app.secureTextFields["login.password"].tap(); app.secureTextFields["login.password"].typeText("test-password")
         app.buttons["login.submit"].tap()
         XCTAssertTrue(app.buttons["add.identify"].waitForExistence(timeout: 10))
+        dismissKnownPasswordPrompt(app)
         XCTAssertTrue(app.images["add.photo.0"].exists); XCTAssertTrue(app.images["add.photo.1"].exists)
         app.buttons["add.identify"].tap()
         XCTAssertTrue(app.buttons["add.candidate.42"].waitForExistence(timeout: 10), app.debugDescription)
@@ -360,11 +377,8 @@ final class NumiUITests: XCTestCase {
         app.buttons["auth.register"].tap()
         app.textFields["login.email"].tap(); app.textFields["login.email"].typeText("new@example.invalid")
         app.swipeUp(); app.buttons["login.submit"].tap()
-        XCTAssertTrue(app.buttons["album.add"].waitForExistence(timeout: 10), app.debugDescription)
-        dismissPasswordSavePrompt(app)
-        app.buttons["album.add"].tap()
-        XCTAssertTrue(app.buttons["add.find"].waitForExistence(timeout: 10), app.debugDescription)
-        dismissPasswordSavePrompt(app)
+        openAddFromCollection(app)
+        dismissKnownPasswordPrompt(app)
         app.buttons["add.find"].tap()
         XCTAssertTrue(app.textFields["match.country"].waitForExistence(timeout: 10), app.debugDescription)
         app.textFields["match.country"].tap(); app.textFields["match.country"].typeText("Россия")
@@ -478,8 +492,9 @@ final class NumiUITests: XCTestCase {
     func testIdentificationFailureKeepsBothPhotosAndAllowsManualSave() {
         let app = beginCapture(extra: ["-numi-identification-failure"])
         acceptPhoto(app); acceptPhoto(app)
-        XCTAssertTrue(app.buttons["add.identify"].waitForExistence(timeout: 10), app.debugDescription)
-        XCTAssertEqual(app.buttons["add.identify"].label, "Повторить определение")
+        let retry = app.buttons["add.identify"]
+        let failed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == true AND label == %@ AND hittable == true", "Повторить определение"), object: retry)
+        XCTAssertEqual(XCTWaiter.wait(for: [failed], timeout: 15), .completed, app.debugDescription)
         XCTAssertTrue(app.images["add.photo.0"].exists); XCTAssertTrue(app.images["add.photo.1"].exists)
         attach(app, "Capture identification failed")
         app.buttons["add.manual"].tap()
@@ -504,8 +519,10 @@ final class NumiUITests: XCTestCase {
         app.buttons["add.camera"].tap()
         XCTAssertTrue(app.buttons["fixture.shutter"].waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["fixture.shutter"].tap()
-        XCTAssertTrue(waitUntilHittable(app.buttons["capture.accept"]), app.debugDescription)
-        app.buttons["capture.accept"].tap()
+        let accept = app.buttons["capture.accept"]
+        if !waitUntilHittable(accept, timeout: 4) { dismissKnownPasswordPrompt(app) }
+        XCTAssertTrue(waitUntilHittable(accept), app.debugDescription)
+        accept.tap()
     }
     private func attach(_ app: XCUIApplication, _ name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())

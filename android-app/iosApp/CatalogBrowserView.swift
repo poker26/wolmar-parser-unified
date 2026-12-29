@@ -295,7 +295,7 @@ private struct CatalogSourceLink: View {
         if let url = URL(string: source.url), let scheme = url.scheme,
            ["https", "http"].contains(scheme), url.host != nil {
             Link([side, compact ? source.name : source.caption].compactMap { $0 }.joined(separator: " · "), destination: url)
-                .font(.caption2).multilineTextAlignment(.leading)
+                .font(.caption2).foregroundColor(Cabinet.copper).multilineTextAlignment(.leading)
                 .accessibilityIdentifier("catalog.source.\(source.ordinal.map(String.init) ?? source.url)")
         }
     }
