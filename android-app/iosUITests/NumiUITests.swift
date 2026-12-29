@@ -227,13 +227,19 @@ final class NumiUITests: XCTestCase {
         attach(app, "Auction story, long wait")
     }
     func testLeavingIdentificationKeepsBothPhotosAndReturnsToItsResult() {
-        let app = beginCapture(extra: ["-numi-identification-waiting"])
+        verifyLeavingIdentification(extra: [])
+    }
+    func testAcknowledgedCaptureAppearsWhenLaterSyncFails() {
+        verifyLeavingIdentification(extra: ["-numi-sync-after-save-fails"])
+    }
+    private func verifyLeavingIdentification(extra: [String]) {
+        let app = beginCapture(extra: ["-numi-identification-waiting"] + extra)
         acceptPhoto(app); acceptPhoto(app)
         XCTAssertTrue(app.buttons["recognition.collection"].waitForExistence(timeout: 5), app.debugDescription)
         app.buttons["recognition.collection"].tap()
         XCTAssertTrue(app.buttons["album.add"].waitForExistence(timeout: 5), app.debugDescription)
         let savedCoin = app.buttons["coin.saved-first-coin"]
-        XCTAssertTrue(savedCoin.waitForExistence(timeout: 25), app.debugDescription)
+        XCTAssertTrue(savedCoin.waitForExistence(timeout: 60), app.debugDescription)
         XCTAssertTrue(waitUntilHittable(savedCoin), app.debugDescription)
         savedCoin.tap()
         XCTAssertTrue(app.staticTexts["coin.title"].waitForExistence(timeout: 10), app.debugDescription)

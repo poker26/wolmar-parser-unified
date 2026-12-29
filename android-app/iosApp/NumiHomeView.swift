@@ -192,6 +192,7 @@ struct CollectionScreen: View {
             }
         }.navigationViewStyle(.stack).font(Golos.regular())
             .task(id: CollectionLoadKey(selection: state.selection, syncedAt: model.library.syncedAt,
+                                        acknowledgedItems: Set(model.localToRemote.values),
                                         valuationRevision: model.collectionValuationRevision, retry: retry)) {
                 #if DEBUG
                 if model.hasLocalUIFixtures { return }
@@ -216,6 +217,7 @@ struct CollectionScreen: View {
     private struct CollectionLoadKey: Hashable {
         let selection: CollectionSelection
         let syncedAt: Date?
+        let acknowledgedItems: Set<String>
         let valuationRevision: Int
         let retry: Int
     }

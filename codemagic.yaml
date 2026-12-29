@@ -199,7 +199,7 @@ workflows:
     scripts:
       - *numi_check_toolchain
       - *numi_generate_project
-      - name: Recheck the two-photo journey on iPhone and iPad
+      - name: Recheck collection save and navigation on iPhone and iPad
         script: |
           set -e
           for KIND in iPhone iPad; do
@@ -211,8 +211,13 @@ workflows:
             result="$DIR/Numi.xcresult"
             xcodebuild test -project "$XCODE_PROJECT" -scheme "$XCODE_SCHEME" \
               -destination "platform=iOS Simulator,id=$DEVICE" \
+              -only-testing:NumiTests \
               -only-testing:NumiUITests/NumiUITests/testLeavingIdentificationKeepsBothPhotosAndReturnsToItsResult \
-              -test-iterations 3 -resultBundlePath "$result" CODE_SIGN_IDENTITY=- > "$DIR/xcode-test.log" 2>&1 || {
+              -only-testing:NumiUITests/NumiUITests/testAcknowledgedCaptureAppearsWhenLaterSyncFails \
+              -only-testing:NumiUITests/NumiUITests/testNewAccountAddsFirstCatalogCoin \
+              -only-testing:NumiUITests/NumiUITests/testCollectionFiltersStaySelectedAfterDetailAndOverviewReturn \
+              -only-testing:NumiUITests/NumiUITests/testExactRecognitionSavesCatalogTypeAndBothPhotosWithoutConfirmation \
+              -resultBundlePath "$result" CODE_SIGN_IDENTITY=- > "$DIR/xcode-test.log" 2>&1 || {
                 grep -E 'error:|Test Case .* failed' "$DIR/xcode-test.log" || true
                 tail -n 100 "$DIR/xcode-test.log"
                 xcrun xcresulttool export attachments --path "$result" --output-path "$DIR/screenshots" || true

@@ -200,6 +200,9 @@ final class OnboardingFixtureProtocol: URLProtocol {
         } else if path == "/api/v1/collection/items" && request.httpMethod == "GET" {
             let items = Self.savedCoin.map { [$0] } ?? []
             body = ["items": items, "total": items.count]
+        } else if path.hasSuffix("/sync"), Self.savedCoin != nil,
+                  ProcessInfo.processInfo.arguments.contains("-numi-sync-after-save-fails") {
+            status = 503; body = ["error": ["code": "fixture_unavailable"]]
         } else if path.hasSuffix("/sync") {
             var changes: [[String: Any]] = []
             if let coin = Self.savedCoin { changes = [["seq": "1", "entityKind": "item", "entityId": "saved-first-coin", "itemId": "saved-first-coin", "operation": "upsert", "item": coin]] }
