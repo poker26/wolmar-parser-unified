@@ -240,7 +240,14 @@ final class NumiUITests: XCTestCase {
         let first = app.descendants(matching: .any)["coin.photo.0"].firstMatch
         let second = app.descendants(matching: .any)["coin.photo.1"].firstMatch
         XCTAssertTrue(waitUntilHittable(first), app.debugDescription)
-        if !second.isHittable { first.swipeLeft() }
+        for _ in 0..<3 {
+            if second.exists && second.isHittable { break }
+            XCTAssertTrue(waitUntilHittable(first), app.debugDescription)
+            let start = first.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.5))
+            let end = first.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.5))
+            start.press(forDuration: 0.05, thenDragTo: end)
+            if second.waitForExistence(timeout: 3) && second.isHittable { break }
+        }
         XCTAssertTrue(waitUntilHittable(second), app.debugDescription)
         let candidate = app.buttons["coin.recognitionCandidate.42"]
         for _ in 0..<3 {
