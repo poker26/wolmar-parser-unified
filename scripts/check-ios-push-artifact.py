@@ -50,5 +50,7 @@ with tempfile.TemporaryDirectory(dir=parent) as work:
     result = {'bundle': info['CFBundleIdentifier'], 'version': info['CFBundleShortVersionString'],
               'build': info['CFBundleVersion'], 'apsEnvironment': 'production', 'signatureVerified': True,
               'profileUUID': profile['UUID'], 'registeredDeviceCount': len(devices), 'physicalDeliveryVerified': False}
-    Path('build/ios-tests/push-artifact.json').write_text(json.dumps(result, indent=2) + '\n')
+    receipt = Path('build/ios-tests/push-artifact.json')
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    receipt.write_text(json.dumps(result, indent=2) + '\n')
     print(json.dumps(result))
