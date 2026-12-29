@@ -391,9 +391,15 @@ final class NumiUITests: XCTestCase {
         app.textFields["login.email"].tap(); app.textFields["login.email"].typeText("new@example.invalid")
         app.swipeUp(); app.buttons["login.submit"].tap()
         openAddFromCollection(app)
-        dismissKnownPasswordPrompt(app)
-        app.buttons["add.find"].tap()
-        XCTAssertTrue(app.textFields["match.country"].waitForExistence(timeout: 10), app.debugDescription)
+        let country = app.textFields["match.country"]
+        let find = app.buttons["add.find"]
+        for _ in 0..<3 {
+            if country.exists { break }
+            dismissKnownPasswordPrompt(app)
+            if waitUntilHittable(find, timeout: 5) { find.tap() }
+            if country.waitForExistence(timeout: 5) { break }
+        }
+        XCTAssertTrue(country.waitForExistence(timeout: 10), app.debugDescription)
         app.textFields["match.country"].tap(); app.textFields["match.country"].typeText("Россия")
         app.buttons["match.search"].tap()
         let catalogResult = app.buttons["match.result.type:42"]
